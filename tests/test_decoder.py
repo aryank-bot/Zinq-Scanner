@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 import zxingcpp
 
-from jetson_scan.decoder import ZxingDecoder
+from zinq_scanner.decoder import ZxingDecoder
 
 
 def _make_barcode_bgr(payload: str, fmt: zxingcpp.BarcodeFormat, scale: int = 5, pad: int = 40) -> np.ndarray:

@@ -4,8 +4,8 @@ from datetime import datetime, timezone
 
 import numpy as np
 
-from jetson_scan.overlay import GREEN, OverlayRenderer, format_scan_banner
-from jetson_scan.types import RawDetection, ScanEvent
+from zinq_scanner.overlay import GREEN, OverlayRenderer, format_scan_banner
+from zinq_scanner.types import RawDetection, ScanEvent
 
 
 def _sample_detection(symbology: str = "QRCode", payload: str = "https://example.com") -> RawDetection:

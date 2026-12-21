@@ -1,6 +1,6 @@
-# jetson_scan — Live Barcode & QR Code Scanner SDK
+# Zinq Scanner (`zinq_scanner`) — Live Barcode & QR Code Scanner SDK
 
-A fast, cross-platform Python barcode and QR code scanner SDK (`jetson_scan`) and live camera app powered by `zxing-cpp`, OpenCV, and SQLite (WAL + FTS5).
+A fast, cross-platform Python barcode and QR code scanner SDK (`zinq_scanner`) and live web/camera app powered by `zxing-cpp`, OpenCV, FastAPI, and SQLite (WAL + FTS5).
 
 Run it immediately on your **Windows, macOS, or Linux laptop** with a USB webcam, and deploy the exact same code to a **Jetson Orin Nano** (USB or CSI camera, preview or `--headless`).
 
@@ -42,11 +42,11 @@ python run_scanner.py
 
 Press **`q`** or **`Esc`** in the video window to quit.
 
-### Optional: Install the `jetson-scan` CLI command
+### Optional: Install the `zinq-scanner` CLI command
 
 ```bash
 pip install -e . --no-deps
-jetson-scan run --camera 0 --cooldown 4.0 --data-dir ./data
+zinq-scanner run --camera 0 --cooldown 4.0 --data-dir ./data
 ```
 
 ---
@@ -69,7 +69,7 @@ python run_scanner.py search "example.com" --data-dir ./data
 python run_scanner.py search "Code128" --data-dir ./data
 ```
 
-If you installed the package with `pip install -e . --no-deps`, you can replace `python run_scanner.py` with `jetson-scan`.
+If you installed the package with `pip install -e . --no-deps`, you can replace `python run_scanner.py` with `zinq-scanner`.
 
 ---
 
@@ -89,13 +89,13 @@ pip install -r requirements-jetson.txt
 pip install -e . --no-deps
 
 # Verify GStreamer + zxing-cpp
-python scripts/verify_jetson_env.py
+python scripts/verify_env.py
 
 # Run with Jetson CSI camera (headless, e.g. over SSH or systemd)
-jetson-scan run --camera-type csi --camera 0 --headless --data-dir ./data
+zinq-scanner run --camera-type csi --camera 0 --headless --data-dir ./data
 
 # Or run with a USB camera on Jetson
-jetson-scan run --camera-type usb --camera 0 --headless --data-dir ./data
+zinq-scanner run --camera-type usb --camera 0 --headless --data-dir ./data
 ```
 
 ---
@@ -106,7 +106,7 @@ jetson-scan run --camera-type usb --camera 0 --headless --data-dir ./data
 
 ```python
 from pathlib import Path
-from jetson_scan import BarcodeScanner, CameraConfig, ScannerConfig
+from zinq_scanner import BarcodeScanner, CameraConfig, ScannerConfig
 
 cfg = ScannerConfig(
     camera=CameraConfig(kind="usb", device=0, width=1280, height=720, fps=30),
@@ -127,7 +127,7 @@ with BarcodeScanner(cfg) as scanner:
 ### Generator style (`scanner.iter_scans()`)
 
 ```python
-from jetson_scan import BarcodeScanner, CameraConfig, ScannerConfig
+from zinq_scanner import BarcodeScanner, CameraConfig, ScannerConfig
 
 cfg = ScannerConfig(camera=CameraConfig(kind="usb", device=0))
 

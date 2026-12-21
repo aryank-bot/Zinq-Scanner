@@ -1,6 +1,6 @@
-"""Entry point for the Scanbot Live Web Scanner (laptop & Jetson Orin Nano)."""
+"""Entry point for the Zinq Scanner Live Web App (laptop & Jetson Orin Nano)."""
 
-from jetson_scan.web import main
+from zinq_scanner.web import main
 
 if __name__ == "__main__":
     raise SystemExit(main())

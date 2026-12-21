@@ -6,8 +6,8 @@ import cv2
 import numpy as np
 import zxingcpp
 
-from jetson_scan import BarcodeScanner, ScannerConfig
-from jetson_scan.web import LiveWebScanner, create_app
+from zinq_scanner import BarcodeScanner, ScannerConfig
+from zinq_scanner.web import LiveWebScanner, create_app
 
 
 def _make_qr_frame(text: str) -> np.ndarray:

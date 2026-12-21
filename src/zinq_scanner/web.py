@@ -376,7 +376,7 @@ def create_app(
         finally:
             manager.stop()
 
-    app = FastAPI(title="Scanbot Live Scanner", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="Zinq Scanner", version="0.1.0", lifespan=lifespan)
     app.state.scanner_manager = manager
 
     @app.get("/", response_class=HTMLResponse)
@@ -480,7 +480,7 @@ def create_app(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Scanbot Live Web Scanner")
+    parser = argparse.ArgumentParser(description="Zinq Scanner Live Web App")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8000, help="Bind port (default: 8000)")
     parser.add_argument(

@@ -47,7 +47,7 @@ class ScannerConfig:
     jpeg_quality: int = 92
     data_dir: Path = Path("./data")
     camera_id: str = "cam-0"
-    window_title: str = "Scanbot Live Scanner"
+    window_title: str = "Zinq Scanner"
 
 
 @dataclass(frozen=True)

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from jetson_scan.dedup import ScanGate
-from jetson_scan.types import RawDetection
+from zinq_scanner.dedup import ScanGate
+from zinq_scanner.types import RawDetection
 
 
 def _det(symbology: str, payload: str, is_2d: bool) -> RawDetection:

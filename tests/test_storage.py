@@ -6,10 +6,10 @@ import cv2
 import numpy as np
 import zxingcpp
 
-from jetson_scan.dedup import ScanGate
-from jetson_scan.scanner import BarcodeScanner
-from jetson_scan.storage import ScanRepository
-from jetson_scan.types import RawDetection, ScannerConfig
+from zinq_scanner.dedup import ScanGate
+from zinq_scanner.scanner import BarcodeScanner
+from zinq_scanner.storage import ScanRepository
+from zinq_scanner.types import RawDetection, ScannerConfig
 
 
 def _make_qr_frame(payload: str) -> np.ndarray:

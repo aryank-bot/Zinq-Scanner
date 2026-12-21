@@ -1,4 +1,4 @@
-"""jetson_scan: Fast, cross-platform barcode & QR code scanner SDK."""
+"""zinq_scanner: Zinq Scanner — fast, cross-platform barcode & QR code scanner SDK."""
 
 from .camera import ThreadedCamera, build_csi_pipeline
 from .decoder import Decoder, ZxingDecoder

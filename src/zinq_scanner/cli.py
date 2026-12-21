@@ -16,8 +16,8 @@ def _parse_camera_device(value: str) -> int | str:
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="jetson-scan",
-        description="Live USB/CSI barcode & QR code scanner with SQLite indexing.",
+        prog="zinq-scanner",
+        description="Zinq Scanner — live USB/CSI barcode & QR code scanner with SQLite indexing.",
     )
     sub = parser.add_subparsers(dest="command")
 
@@ -71,8 +71,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--camera-id", default="cam-0", help="Camera identifier stored in SQLite (default: cam-0).")
     p_run.add_argument(
         "--window-title",
-        default="Scanbot Live Scanner",
-        help="Preview window title (default: 'Scanbot Live Scanner').",
+        default="Zinq Scanner",
+        help="Preview window title (default: 'Zinq Scanner').",
     )
 
     # list subcommand
