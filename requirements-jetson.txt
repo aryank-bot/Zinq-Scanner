@@ -1,0 +1,12 @@
+# Jetson Orin Nano (JetPack 6 / L4T 36.x) dependencies
+#
+# IMPORTANT: Do NOT install opencv-python or opencv-python-headless via pip on Jetson.
+# JetPack 6 ships system OpenCV 4.8.0 compiled WITH GStreamer support (needed for CSI cameras).
+# Create your virtual environment with:
+#     python3 -m venv .venv --system-site-packages
+#     source .venv/bin/activate
+#     pip install -r requirements-jetson.txt
+#     pip install -e . --no-deps
+
+zxing-cpp>=3.0.0
+numpy>=1.24.0,<2.0.0

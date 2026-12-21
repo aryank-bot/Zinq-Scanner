@@ -1,0 +1,31 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "jetson-scan"
+version = "0.1.0"
+description = "Fast, cross-platform Python barcode and QR code scanner SDK for laptops and Jetson Orin Nano."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "zxing-cpp>=3.0.0",
+    "numpy>=1.24.0",
+]
+
+[project.optional-dependencies]
+laptop = ["opencv-python>=4.8.0"]
+headless = ["opencv-python-headless>=4.8.0"]
+web = ["fastapi>=0.115.0", "uvicorn>=0.30.0"]
+dev = ["pytest>=8.0.0", "opencv-python-headless>=4.8.0", "fastapi>=0.115.0", "uvicorn>=0.30.0"]
+
+[project.scripts]
+jetson-scan = "jetson_scan.cli:main"
+jetson-scan-web = "jetson_scan.web:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/jetson_scan"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

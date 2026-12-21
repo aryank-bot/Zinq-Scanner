@@ -1,0 +1,1121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Scanbot Live Scanner</title>
+  <style>
+    :root {
+      --bg: #09090b;
+      --surface: #111115;
+      --surface-2: #18181f;
+      --surface-3: #22222b;
+      --border: #272732;
+      --border-hover: #383848;
+      --text: #f4f4f5;
+      --text-muted: #a1a1aa;
+      --text-dim: #71717a;
+      --accent: #22c55e;
+      --accent-soft: rgba(34, 197, 94, 0.14);
+      --accent-border: rgba(34, 197, 94, 0.42);
+      --blue: #38bdf8;
+      --blue-soft: rgba(56, 189, 248, 0.14);
+      --danger: #ef4444;
+      --danger-soft: rgba(239, 68, 68, 0.14);
+      --radius: 12px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      overflow: hidden;
+    }
+
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+    }
+
+    /* Top bar */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 12px 20px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .brand-icon {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      display: grid;
+      place-items: center;
+      color: var(--accent);
+    }
+
+    .brand h1 {
+      font-size: 16px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .brand-sub {
+      font-size: 12px;
+      color: var(--text-dim);
+    }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+    }
+
+    .status-pill.live {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: #86efac;
+    }
+
+    .status-pill.error {
+      background: var(--danger-soft);
+      border-color: rgba(239, 68, 68, 0.4);
+      color: #fca5a5;
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .status-pill.live .dot {
+      box-shadow: 0 0 8px var(--accent);
+      animation: pulse 1.8s infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.45; }
+    }
+
+    .camera-select, .btn {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 11px;
+      font-size: 13px;
+      font-family: inherit;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+
+    .camera-select:hover, .btn:hover {
+      border-color: var(--border-hover);
+      background: var(--surface-3);
+    }
+
+    .btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .focus-controls {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 10px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .focus-controls.unsupported {
+      opacity: 0.45;
+      pointer-events: none;
+    }
+
+    .af-btn {
+      background: var(--surface-3);
+      color: var(--text-muted);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 3px 8px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    .af-btn.active {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: #86efac;
+    }
+
+    .focus-slider {
+      width: 100px;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .focus-val {
+      min-width: 26px;
+      text-align: right;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Main split layout: ~70% camera left, ~30% sidebar right */
+    .main {
+      display: grid;
+      grid-template-columns: minmax(0, 7fr) minmax(340px, 3fr);
+      flex: 1;
+      min-height: 0;
+    }
+
+    /* Left: Camera stage */
+    .camera-pane {
+      display: flex;
+      flex-direction: column;
+      padding: 18px 20px;
+      gap: 12px;
+      min-width: 0;
+      min-height: 0;
+      background: radial-gradient(circle at top left, rgba(34, 197, 94, 0.05), transparent 45%);
+    }
+
+    .camera-stage {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      background: #050507;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 18px 45px rgba(0, 0, 0, 0.45);
+    }
+
+    .camera-stage.flash {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px var(--accent), 0 18px 45px rgba(34, 197, 94, 0.22);
+    }
+
+    #video-stream {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+      user-select: none;
+    }
+
+    .scan-toast {
+      position: absolute;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%) translateY(16px);
+      opacity: 0;
+      pointer-events: none;
+      max-width: calc(100% - 36px);
+      background: rgba(12, 34, 20, 0.92);
+      border: 1px solid var(--accent);
+      color: #dcfce7;
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 600;
+      backdrop-filter: blur(8px);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+      transition: opacity 0.2s ease, transform 0.2s ease;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .scan-toast.visible {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    .camera-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      color: var(--text-dim);
+      padding: 0 4px;
+      flex-shrink: 0;
+    }
+
+    .camera-meta strong {
+      color: var(--text-muted);
+      font-weight: 500;
+    }
+
+    /* Right: Sidebar */
+    .sidebar {
+      display: flex;
+      flex-direction: column;
+      background: var(--surface);
+      border-left: 1px solid var(--border);
+      min-height: 0;
+    }
+
+    .sidebar-header {
+      padding: 16px 16px 12px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+
+    .sidebar-title-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .sidebar-title-row h2 {
+      font-size: 15px;
+      font-weight: 600;
+    }
+
+    .count-badge {
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      color: #86efac;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .search-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+
+    .search-icon {
+      position: absolute;
+      left: 11px;
+      color: var(--text-dim);
+      pointer-events: none;
+    }
+
+    #search-input {
+      width: 100%;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 9px 32px 9px 34px;
+      color: var(--text);
+      font-size: 13px;
+      font-family: inherit;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+
+    #search-input:focus {
+      border-color: var(--accent);
+    }
+
+    #search-input::placeholder {
+      color: var(--text-dim);
+    }
+
+    .search-clear {
+      position: absolute;
+      right: 8px;
+      background: transparent;
+      border: none;
+      color: var(--text-dim);
+      cursor: pointer;
+      font-size: 16px;
+      line-height: 1;
+      padding: 4px;
+      display: none;
+    }
+
+    .search-clear.visible {
+      display: block;
+    }
+
+    .search-clear:hover {
+      color: var(--text);
+    }
+
+    .scan-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px 14px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .scan-list::-webkit-scrollbar {
+      width: 8px;
+    }
+
+    .scan-list::-webkit-scrollbar-thumb {
+      background: var(--surface-3);
+      border-radius: 999px;
+    }
+
+    .empty-state {
+      margin: auto;
+      text-align: center;
+      color: var(--text-dim);
+      padding: 32px 20px;
+      max-width: 260px;
+    }
+
+    .empty-state strong {
+      display: block;
+      color: var(--text-muted);
+      font-size: 14px;
+      margin-bottom: 6px;
+    }
+
+    .empty-state p {
+      font-size: 12.5px;
+      line-height: 1.5;
+    }
+
+    .scan-card {
+      display: grid;
+      grid-template-columns: 68px minmax(0, 1fr);
+      gap: 12px;
+      padding: 11px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      transition: border-color 0.2s, background 0.2s;
+    }
+
+    .scan-card:hover {
+      border-color: var(--border-hover);
+      background: #1c1c25;
+    }
+
+    .scan-card.new-item {
+      animation: highlightCard 1.4s ease;
+    }
+
+    @keyframes highlightCard {
+      0% {
+        border-color: var(--accent);
+        background: rgba(34, 197, 94, 0.16);
+      }
+      100% {
+        border-color: var(--border);
+        background: var(--surface-2);
+      }
+    }
+
+    .thumb-btn {
+      width: 68px;
+      height: 68px;
+      border-radius: 8px;
+      overflow: hidden;
+      background: #0b0b0e;
+      border: 1px solid var(--border);
+      padding: 0;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .thumb-btn img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .thumb-placeholder {
+      font-size: 11px;
+      color: var(--text-dim);
+    }
+
+    .card-body {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .sym-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      background: var(--blue-soft);
+      color: #7dd3fc;
+      border: 1px solid rgba(56, 189, 248, 0.3);
+    }
+
+    .sym-badge.qr {
+      background: var(--accent-soft);
+      color: #86efac;
+      border-color: var(--accent-border);
+    }
+
+    .timestamp {
+      font-size: 11px;
+      color: var(--text-dim);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .payload-text {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 1.4;
+      color: var(--text);
+      word-break: break-all;
+      display: -webkit-box;
+      -webkit-line-clamp: 3;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .payload-text a {
+      color: #93c5fd;
+      text-decoration: none;
+    }
+
+    .payload-text a:hover {
+      text-decoration: underline;
+    }
+
+    .card-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 2px;
+    }
+
+    .copy-btn {
+      background: var(--surface-3);
+      color: var(--text-muted);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 3px 9px;
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+
+    .copy-btn:hover {
+      color: var(--text);
+      border-color: var(--border-hover);
+    }
+
+    .copy-btn.copied {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: #86efac;
+    }
+
+    /* Full image modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.82);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      z-index: 50;
+      backdrop-filter: blur(4px);
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal-card {
+      max-width: 900px;
+      width: 100%;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+    }
+
+    .modal-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      gap: 12px;
+    }
+
+    .modal-title {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .modal-img-wrap {
+      background: #050507;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      max-height: 75vh;
+    }
+
+    .modal-img-wrap img {
+      max-width: 100%;
+      max-height: 75vh;
+      object-fit: contain;
+      display: block;
+    }
+
+    @media (max-width: 920px) {
+      html, body {
+        overflow: auto;
+      }
+      .app {
+        height: auto;
+        min-height: 100vh;
+      }
+      .main {
+        grid-template-columns: 1fr;
+      }
+      .camera-stage {
+        min-height: 360px;
+      }
+      .sidebar {
+        border-left: none;
+        border-top: 1px solid var(--border);
+        min-height: 420px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 7V5a2 2 0 0 1 2-2h2" />
+            <path d="M17 3h2a2 2 0 0 1 2 2v2" />
+            <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
+            <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
+            <rect x="7" y="7" width="4" height="4" />
+            <rect x="13" y="7" width="4" height="4" />
+            <rect x="7" y="13" width="4" height="4" />
+            <path d="M13 13h4v4h-4z" />
+          </svg>
+        </div>
+        <div>
+          <h1>Scanbot Live</h1>
+          <div class="brand-sub">ZXing-C++ Barcode &amp; QR Scanner</div>
+        </div>
+      </div>
+
+      <div class="controls">
+        <div id="status-pill" class="status-pill">
+          <span class="dot"></span>
+          <span id="status-text">Connecting...</span>
+        </div>
+        <div id="focus-controls" class="focus-controls" title="Camera Focus Control">
+          <button id="af-toggle" class="af-btn active" type="button">AF: ON</button>
+          <button id="refocus-btn" class="af-btn" type="button" title="Run hardware autofocus pulse">Refocus</button>
+          <input id="focus-slider" class="focus-slider" type="range" min="0" max="255" value="128" aria-label="Manual focus" />
+          <span id="focus-val" class="focus-val">AUTO</span>
+        </div>
+        <select id="camera-select" class="camera-select" aria-label="Camera index">
+          <option value="0">Camera 0 (Default)</option>
+          <option value="1">Camera 1</option>
+          <option value="2">Camera 2</option>
+          <option value="3">Camera 3</option>
+        </select>
+        <button id="retry-btn" class="btn" type="button">Reconnect</button>
+      </div>
+    </header>
+
+    <main class="main">
+      <section class="camera-pane">
+        <div id="camera-stage" class="camera-stage">
+          <img id="video-stream" src="/video_feed" alt="Live camera feed" />
+          <div id="scan-toast" class="scan-toast" role="status" aria-live="polite"></div>
+        </div>
+        <div class="camera-meta">
+          <span id="camera-info">Camera: <strong>loading...</strong></span>
+          <span>SQLite WAL + FTS5 &middot; <strong>data/scans.db</strong></span>
+        </div>
+      </section>
+
+      <aside class="sidebar">
+        <div class="sidebar-header">
+          <div class="sidebar-title-row">
+            <h2>Scanned Codes</h2>
+            <span id="total-count" class="count-badge">0 scans</span>
+          </div>
+          <div class="search-wrap">
+            <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8" />
+              <line x1="21" y1="21" x2="16.65" y2="16.65" />
+            </svg>
+            <input id="search-input" type="text" placeholder="Search payload or symbology..." autocomplete="off" />
+            <button id="search-clear" class="search-clear" type="button" aria-label="Clear search">&times;</button>
+          </div>
+        </div>
+
+        <div id="scan-list" class="scan-list">
+          <div class="empty-state">
+            <strong>No scans yet</strong>
+            <p>Hold a QR code or barcode in front of your camera to scan and save it automatically.</p>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <div id="image-modal" class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div id="modal-title" class="modal-title"></div>
+        <button id="modal-close" class="btn" type="button">Close</button>
+      </div>
+      <div class="modal-img-wrap">
+        <img id="modal-img" src="" alt="Full scan capture" />
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const QR_TYPES = new Set(["QRCode", "QRCodeModel1", "QRCodeModel2", "MicroQRCode", "RMQRCode"]);
+
+    const statusPill = document.getElementById("status-pill");
+    const statusText = document.getElementById("status-text");
+    const focusControls = document.getElementById("focus-controls");
+    const afToggle = document.getElementById("af-toggle");
+    const refocusBtn = document.getElementById("refocus-btn");
+    const focusSlider = document.getElementById("focus-slider");
+    const focusVal = document.getElementById("focus-val");
+    const cameraSelect = document.getElementById("camera-select");
+    const retryBtn = document.getElementById("retry-btn");
+    const cameraInfo = document.getElementById("camera-info");
+    const cameraStage = document.getElementById("camera-stage");
+    const scanToast = document.getElementById("scan-toast");
+    const totalCountEl = document.getElementById("total-count");
+    const searchInput = document.getElementById("search-input");
+    const searchClear = document.getElementById("search-clear");
+    const scanListEl = document.getElementById("scan-list");
+    const imageModal = document.getElementById("image-modal");
+    const modalTitle = document.getElementById("modal-title");
+    const modalImg = document.getElementById("modal-img");
+    const modalClose = document.getElementById("modal-close");
+
+    let currentQuery = "";
+    let toastTimer = null;
+    let searchTimer = null;
+    let focusTimer = null;
+    let focusState = { supported: false, autofocus: true, focus: 128, min: 0, max: 255 };
+
+    function formatTime(isoStr) {
+      const d = new Date(isoStr);
+      if (Number.isNaN(d.getTime())) return isoStr;
+      return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    }
+
+    function formatFullDate(isoStr) {
+      const d = new Date(isoStr);
+      if (Number.isNaN(d.getTime())) return isoStr;
+      return d.toLocaleString();
+    }
+
+    function updateTotal(total) {
+      totalCountEl.textContent = `${total} ${total === 1 ? "scan" : "scans"}`;
+    }
+
+    function updateStatus(st) {
+      if (!st) return;
+      if (st.running) {
+        statusPill.className = "status-pill live";
+        statusText.textContent = "LIVE";
+      } else {
+        statusPill.className = "status-pill error";
+        statusText.textContent = "CAMERA OFF";
+      }
+      if (st.device !== undefined && st.device !== null) {
+        const val = String(st.device);
+        if ([...cameraSelect.options].some((o) => o.value === val)) {
+          cameraSelect.value = val;
+        }
+      }
+      if (st.error) {
+        cameraInfo.innerHTML = `Camera ${st.device}: <strong style="color:#fca5a5">${escapeHtml(st.error)}</strong>`;
+      } else {
+        cameraInfo.innerHTML = `Camera: <strong>${escapeHtml(st.kind.toUpperCase())} #${escapeHtml(String(st.device))}</strong> &middot; ${st.width}&times;${st.height} @ ${st.fps}fps &middot; Cooldown ${st.cooldown_sec}s`;
+      }
+      if (typeof st.total_scans === "number") {
+        updateTotal(st.total_scans);
+      }
+      if (st.focus) {
+        updateFocusUI(st.focus);
+      }
+    }
+
+    function updateFocusUI(f) {
+      focusState = { ...focusState, ...f };
+      focusControls.classList.toggle("unsupported", !focusState.supported);
+      afToggle.classList.toggle("active", Boolean(focusState.autofocus));
+      afToggle.textContent = focusState.autofocus ? "AF: ON" : "AF: OFF";
+      focusSlider.min = String(focusState.min ?? 0);
+      focusSlider.max = String(focusState.max ?? 255);
+      focusSlider.value = String(focusState.focus ?? 128);
+      focusVal.textContent = focusState.autofocus ? "AUTO" : String(focusState.focus ?? 128);
+    }
+
+    async function sendFocus(autofocus, focus = null) {
+      const body = autofocus ? { autofocus: true } : { autofocus: false, focus: Number(focus) };
+      const res = await fetch("/api/focus", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (res.ok) {
+        updateStatus(await res.json());
+      }
+    }
+
+    function escapeHtml(str) {
+      return str
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function isHttpUrl(text) {
+      return /^https?:\/\/\S+$/i.test(text.trim());
+    }
+
+    function showToast(text) {
+      scanToast.textContent = text;
+      scanToast.classList.add("visible");
+      cameraStage.classList.add("flash");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        scanToast.classList.remove("visible");
+        cameraStage.classList.remove("flash");
+      }, 2600);
+    }
+
+    function createScanCard(scan, isNew = false) {
+      const card = document.createElement("article");
+      card.className = isNew ? "scan-card new-item" : "scan-card";
+      card.dataset.uuid = scan.scan_uuid;
+
+      const thumbBtn = document.createElement("button");
+      thumbBtn.className = "thumb-btn";
+      thumbBtn.type = "button";
+      thumbBtn.title = "View full capture";
+      if (scan.crop_url) {
+        const img = document.createElement("img");
+        img.src = scan.crop_url;
+        img.alt = `${scan.symbology} crop`;
+        img.loading = "lazy";
+        thumbBtn.appendChild(img);
+      } else {
+        const span = document.createElement("span");
+        span.className = "thumb-placeholder";
+        span.textContent = "No img";
+        thumbBtn.appendChild(span);
+      }
+      thumbBtn.addEventListener("click", () => {
+        const targetUrl = scan.full_url || scan.crop_url;
+        if (!targetUrl) return;
+        modalTitle.textContent = `${scan.symbology} — ${scan.payload}`;
+        modalImg.src = targetUrl;
+        imageModal.classList.add("open");
+      });
+
+      const body = document.createElement("div");
+      body.className = "card-body";
+
+      const top = document.createElement("div");
+      top.className = "card-top";
+
+      const badge = document.createElement("span");
+      badge.className = QR_TYPES.has(scan.symbology) ? "sym-badge qr" : "sym-badge";
+      badge.textContent = scan.symbology;
+
+      const timeEl = document.createElement("span");
+      timeEl.className = "timestamp";
+      timeEl.textContent = formatTime(scan.captured_at_utc);
+      timeEl.title = formatFullDate(scan.captured_at_utc);
+
+      top.appendChild(badge);
+      top.appendChild(timeEl);
+
+      const payloadEl = document.createElement("div");
+      payloadEl.className = "payload-text";
+      if (isHttpUrl(scan.payload)) {
+        const link = document.createElement("a");
+        link.href = scan.payload.trim();
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.textContent = scan.payload;
+        payloadEl.appendChild(link);
+      } else {
+        payloadEl.textContent = scan.payload;
+      }
+
+      const actions = document.createElement("div");
+      actions.className = "card-actions";
+
+      const copyBtn = document.createElement("button");
+      copyBtn.className = "copy-btn";
+      copyBtn.type = "button";
+      copyBtn.textContent = "Copy";
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(scan.payload);
+        } catch {
+          const ta = document.createElement("textarea");
+          ta.value = scan.payload;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          document.body.removeChild(ta);
+        }
+        copyBtn.textContent = "Copied!";
+        copyBtn.classList.add("copied");
+        setTimeout(() => {
+          copyBtn.textContent = "Copy";
+          copyBtn.classList.remove("copied");
+        }, 1400);
+      });
+
+      actions.appendChild(copyBtn);
+      body.appendChild(top);
+      body.appendChild(payloadEl);
+      body.appendChild(actions);
+
+      card.appendChild(thumbBtn);
+      card.appendChild(body);
+      return card;
+    }
+
+    function renderScanList(scans) {
+      scanListEl.innerHTML = "";
+      if (!scans || scans.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "empty-state";
+        empty.innerHTML = currentQuery
+          ? `<strong>No matching scans</strong><p>No stored codes matched "${escapeHtml(currentQuery)}".</p>`
+          : `<strong>No scans yet</strong><p>Hold a QR code or barcode in front of your camera to scan and save it automatically.</p>`;
+        scanListEl.appendChild(empty);
+        return;
+      }
+      const frag = document.createDocumentFragment();
+      for (const s of scans) {
+        frag.appendChild(createScanCard(s, false));
+      }
+      scanListEl.appendChild(frag);
+    }
+
+    async function fetchScans(query = currentQuery) {
+      const params = new URLSearchParams({ limit: "100" });
+      if (query) params.set("q", query);
+      const res = await fetch(`/api/scans?${params.toString()}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      updateTotal(data.total);
+      renderScanList(data.scans);
+    }
+
+    async function switchCamera(deviceVal) {
+      retryBtn.disabled = true;
+      cameraSelect.disabled = true;
+      try {
+        const device = /^\d+$/.test(deviceVal) ? Number(deviceVal) : deviceVal;
+        const res = await fetch("/api/camera", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ device }),
+        });
+        if (res.ok) {
+          updateStatus(await res.json());
+        }
+      } finally {
+        retryBtn.disabled = false;
+        cameraSelect.disabled = false;
+      }
+    }
+
+    cameraSelect.addEventListener("change", () => switchCamera(cameraSelect.value));
+    retryBtn.addEventListener("click", () => switchCamera(cameraSelect.value));
+
+    afToggle.addEventListener("click", () => {
+      const nextAf = !focusState.autofocus;
+      if (nextAf) {
+        sendFocus(true);
+      } else {
+        sendFocus(false, Number(focusSlider.value));
+      }
+    });
+
+    refocusBtn.addEventListener("click", async () => {
+      refocusBtn.disabled = true;
+      try {
+        await sendFocus(true);
+      } finally {
+        refocusBtn.disabled = false;
+      }
+    });
+
+    focusSlider.addEventListener("input", () => {
+      const val = Number(focusSlider.value);
+      focusState.autofocus = false;
+      focusState.focus = val;
+      afToggle.classList.remove("active");
+      afToggle.textContent = "AF: OFF";
+      focusVal.textContent = String(val);
+      clearTimeout(focusTimer);
+      focusTimer = setTimeout(() => sendFocus(false, val), 220);
+    });
+
+    searchInput.addEventListener("input", () => {
+      currentQuery = searchInput.value.trim();
+      searchClear.classList.toggle("visible", currentQuery.length > 0);
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => fetchScans(currentQuery), 150);
+    });
+
+    searchClear.addEventListener("click", () => {
+      searchInput.value = "";
+      currentQuery = "";
+      searchClear.classList.remove("visible");
+      fetchScans("");
+      searchInput.focus();
+    });
+
+    modalClose.addEventListener("click", () => imageModal.classList.remove("open"));
+    imageModal.addEventListener("click", (e) => {
+      if (e.target === imageModal) imageModal.classList.remove("open");
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") imageModal.classList.remove("open");
+    });
+
+    function connectSSE() {
+      const es = new EventSource("/api/events");
+      es.addEventListener("status", (ev) => {
+        try {
+          updateStatus(JSON.parse(ev.data));
+        } catch {}
+      });
+      es.addEventListener("scan", (ev) => {
+        try {
+          const payload = JSON.parse(ev.data);
+          const scan = payload.scan;
+          if (typeof payload.total === "number") {
+            updateTotal(payload.total);
+          }
+          if (scan && scan.banner) {
+            showToast(scan.banner);
+          }
+          if (currentQuery) {
+            fetchScans(currentQuery);
+          } else if (scan) {
+            const empty = scanListEl.querySelector(".empty-state");
+            if (empty) empty.remove();
+            const existing = scanListEl.querySelector(`[data-uuid="${scan.scan_uuid}"]`);
+            if (existing) existing.remove();
+            scanListEl.prepend(createScanCard(scan, true));
+          }
+        } catch {}
+      });
+      es.onerror = () => {
+        es.close();
+        setTimeout(connectSSE, 2000);
+      };
+    }
+
+    (async () => {
+      try {
+        const stRes = await fetch("/api/status");
+        if (stRes.ok) updateStatus(await stRes.json());
+      } catch {}
+      await fetchScans("");
+      connectSSE();
+    })();
+  </script>
+</body>
+</html>
