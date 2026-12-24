@@ -3,10 +3,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
 import threading
 import time
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Literal, Optional, Sequence, Set
 
@@ -19,13 +20,25 @@ from pydantic import BaseModel
 from .camera import FOCUS_MAX
 from .overlay import format_scan_banner
 from .scanner import BarcodeScanner, center_crop_box
+from .stitch import StitchLayout, Stitcher, auto_align
 from .storage import ScanRepository
 from .types import CameraConfig, RawDetection, ScanEvent, ScannerConfig
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 PREVIEW_SIZE = (1920, 1080)
 # Boxes stay up until the next decode replaces them; this caps them if decoding stalls.
-DETECTION_HOLD_SEC = 0.7
+DETECTION_HOLD_SEC = 1.0
+# A camera that sends nothing for this long is shown as a blank half instead of a frozen one.
+STALE_FRAME_SEC = 2.0
+ALIGN_MOMENTS = 6
+
+
+def parse_devices(device: int | str) -> List[int | str]:
+    """Split a "left,right" pair of camera indexes; anything else is a single camera."""
+    text = str(device).strip()
+    if re.fullmatch(r"\d+\s*,\s*\d+", text):
+        return [int(part) for part in text.split(",")]
+    return [int(text) if text.isdigit() else text]
 
 
 def _render_preview(
@@ -120,16 +133,20 @@ class LiveWebScanner:
         )
         self._frame_seq: int = 0
 
-        self._scanner: Optional[BarcodeScanner] = None
+        self._scanners: List[BarcodeScanner] = []
+        self._pair: Optional[str] = str(config.camera.device) if len(parse_devices(config.camera.device)) == 2 else None
+        self._stitcher = Stitcher()
+        self._layout_path = Path(config.data_dir) / "stitch.json"
+        self._layout = self._load_layout()
+        self._latest_frames: Dict[int, tuple[np.ndarray, float]] = {}
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._decode_thread: Optional[threading.Thread] = None
         self._decode_lock = threading.Lock()
         self._decode_event = threading.Event()
-        self._decode_frame: Optional[tuple[np.ndarray, float]] = None
-        self._latest_detections: List[Any] = []
-        self._latest_detections_ts: float = 0.0
-        self._decode_interval: float = 0.0
+        self._decode_frames: Dict[int, tuple[np.ndarray, float]] = {}
+        self._detections: Dict[int, tuple[List[RawDetection], float]] = {}
+        self._decode_intervals: Dict[int, float] = {}
         self._running: bool = False
         self._error: Optional[str] = None
 
@@ -152,8 +169,8 @@ class LiveWebScanner:
     def _stop_active_locked(self) -> None:
         self._stop_event.set()
         self._decode_event.set()
-        if self._scanner is not None:
-            self._scanner.stop()
+        for scanner in self._scanners:
+            scanner.stop()
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=2.5)
         self._thread = None
@@ -161,88 +178,100 @@ class LiveWebScanner:
             self._decode_thread.join(timeout=2.5)
         self._decode_thread = None
         with self._decode_lock:
-            self._decode_frame = None
-            self._latest_detections = []
-            self._latest_detections_ts = 0.0
-            self._decode_interval = 0.0
-        if self._scanner is not None:
+            self._decode_frames.clear()
+            self._detections.clear()
+            self._decode_intervals.clear()
+        self._latest_frames.clear()
+        for scanner in self._scanners:
             try:
-                self._scanner.close()
+                scanner.close()
             except Exception:
                 pass
-            self._scanner = None
+        self._scanners = []
         self._running = False
 
     def switch_camera(self, device: int | str) -> Dict[str, Any]:
         with self._lock:
             self._stop_active_locked()
 
-            cam_cfg = replace(self._base_config.camera, device=device)
-            new_cfg = replace(
-                self._base_config,
-                camera=cam_cfg,
-                camera_id=f"cam-{device}",
-            )
-            self._current_config = new_cfg
+            devices = parse_devices(device)
+            self._current_config = replace(self._base_config, camera=replace(self._base_config.camera, device=device))
             self._error = None
 
-            scanner = BarcodeScanner(new_cfg)
-            scanner.zoom = self._zoom
-            scanner.on_scan(self._handle_scan_event)
-
-            try:
-                scanner.start()
-            except Exception as exc:
+            scanners: List[BarcodeScanner] = []
+            errors: List[str] = []
+            for dev in devices:
+                scanner = self._open_scanner(dev, scanners[0] if scanners else None)
                 try:
-                    scanner.close()
-                except Exception:
-                    pass
-                self._error = str(exc)
-                self._running = False
-                self._publish_jpeg(
-                    _render_status_frame(
-                        f"Camera {device} unavailable",
-                        self._error,
-                    )
-                )
-                status = self._status_dict_locked()
-                self._broadcast({"type": "status", "data": status})
-                return status
+                    scanner.start()
+                    scanners.append(scanner)
+                except Exception as exc:
+                    errors.append(str(exc))
+                    # A second camera's decoder belongs to the first, which is still running.
+                    (scanner.repo if scanners else scanner).close()
+            self._error = " ".join(errors) or None
 
-            self._scanner = scanner
-            self._running = True
-            self._stop_event.clear()
-            self._decode_event.clear()
-            self._decode_thread = threading.Thread(
-                target=self._decode_loop,
-                args=(scanner,),
-                name="zinq-web-decode",
-                daemon=True,
-            )
-            self._decode_thread.start()
-            self._thread = threading.Thread(
-                target=self._capture_loop,
-                args=(scanner,),
-                name="zinq-web-stream",
-                daemon=True,
-            )
-            self._thread.start()
+            if scanners:
+                self._scanners = scanners
+                self._running = True
+                for scanner in scanners:
+                    scanner.zoom = self._decode_zoom()
+                self._stop_event.clear()
+                self._decode_event.clear()
+                self._decode_thread = threading.Thread(
+                    target=self._decode_loop, args=(scanners,), name="zinq-web-decode", daemon=True
+                )
+                self._decode_thread.start()
+                self._thread = threading.Thread(
+                    target=self._capture_loop, args=(scanners,), name="zinq-web-stream", daemon=True
+                )
+                self._thread.start()
+            else:
+                self._publish_jpeg(_render_status_frame(f"Camera {device} unavailable", self._error or ""))
             status = self._status_dict_locked()
 
         self._broadcast({"type": "status", "data": status})
         return status
 
-    def _handle_scan_event(self, event: ScanEvent) -> None:
+    def _open_scanner(self, device: int | str, first: Optional[BarcodeScanner]) -> BarcodeScanner:
+        """Create a scanner; a second camera shares the first one's decoder, scan gate and banner.
+
+        Sharing the gate is what keeps a code that both cameras see from being saved twice.
+        """
+        cfg = replace(
+            self._base_config,
+            camera=replace(self._base_config.camera, device=device),
+            camera_id=f"cam-{device}",
+        )
+        if len(parse_devices(self._current_config.camera.device)) == 2:
+            # A second camera stream needs the CPU; more workers only slow the preview down.
+            cfg = replace(cfg, decode_workers=min(2, cfg.decode_workers))
+        scanner = BarcodeScanner(cfg, decoder=first._decoder if first else None)
+        if first:
+            scanner._gate = first._gate
+            scanner.overlay = first.overlay
+        scanner.on_scan(lambda event: self._handle_scan_event(scanner, event))
+        return scanner
+
+    def _decode_zoom(self) -> float:
+        # Zooming a joined picture shows the area around the seam, which is not the center of
+        # either camera, so both keep reading their whole frame.
+        return self._zoom if len(self._scanners) == 1 else 1.0
+
+    def _load_layout(self) -> StitchLayout:
+        try:
+            return StitchLayout(**json.loads(self._layout_path.read_text(encoding="utf-8"))).clamped()
+        except (OSError, ValueError, TypeError):
+            return StitchLayout()
+
+    def _handle_scan_event(self, scanner: BarcodeScanner, event: ScanEvent) -> None:
         # Flush the async JPEG + SQLite commit on a short helper thread so thumbnails
         # and DB rows are guaranteed ready before the frontend receives the SSE event.
-        scanner = self._scanner
-
         def _flush_and_notify() -> None:
-            if scanner is not None:
-                try:
-                    scanner.repo.flush()
-                except Exception:
-                    pass
+            try:
+                scanner.repo.flush()
+            except Exception:
+                pass
             row = self._read_repo.get_by_uuid(event.scan_uuid)
             if row is not None:
                 item = _serialize_row(row)
@@ -273,60 +302,84 @@ class LiveWebScanner:
 
         threading.Thread(target=_flush_and_notify, name="scanbot-sse-notify", daemon=True).start()
 
-    def _decode_loop(self, scanner: BarcodeScanner) -> None:
+    def _decode_loop(self, scanners: List[BarcodeScanner]) -> None:
+        turn = 0
         while not self._stop_event.is_set():
             if not self._decode_event.wait(timeout=0.4):
                 continue
             with self._decode_lock:
-                self._decode_event.clear()
-                item = self._decode_frame
-                self._decode_frame = None
-            if item is None:
-                continue
-            frame, ts = item
+                # Take turns, so a busy camera cannot starve the other one.
+                order = [(turn + i) % len(scanners) for i in range(len(scanners))]
+                index = next((i for i in order if i in self._decode_frames), None)
+                if index is None:
+                    self._decode_event.clear()
+                    continue
+                frame, ts = self._decode_frames.pop(index)
+            turn = index + 1
             try:
-                detections, _ = scanner.process_frame(frame, now=ts)
+                detections, _ = scanners[index].process_frame(frame, now=ts)
                 with self._decode_lock:
                     done = time.monotonic()
-                    if self._latest_detections_ts:
-                        interval = done - self._latest_detections_ts
-                        self._decode_interval += ((interval - self._decode_interval) * 0.1) if self._decode_interval else interval
-                    self._latest_detections = detections
-                    self._latest_detections_ts = done
+                    if index in self._detections:
+                        interval = done - self._detections[index][1]
+                        average = self._decode_intervals.get(index, interval)
+                        self._decode_intervals[index] = average + 0.1 * (interval - average)
+                    self._detections[index] = (detections, done)
             except Exception as exc:
                 print(f"[zinq-web] decode error: {exc}", flush=True)
 
-    def _capture_loop(self, scanner: BarcodeScanner) -> None:
+    def _capture_loop(self, scanners: List[BarcodeScanner]) -> None:
         encode_params = [int(cv2.IMWRITE_JPEG_QUALITY), 95]
         while not self._stop_event.is_set():
-            sample = scanner._camera.read_latest(timeout=0.4)
-            if sample is None:
-                continue
-            frame, ts = sample
-            try:
+            fresh = False
+            for index, scanner in enumerate(scanners):
+                # The first camera sets the pace; the second contributes whatever it has by then.
+                timeout = 0.4 if len(scanners) == 1 else 0.1 if index == 0 else 0.005
+                sample = scanner._camera.read_latest(timeout=timeout)
+                if sample is None:
+                    continue
+                fresh = True
+                self._latest_frames[index] = sample
                 with self._decode_lock:
-                    self._decode_frame = (frame, ts)
+                    self._decode_frames[index] = sample
                     self._decode_event.set()
-                    if time.monotonic() - self._latest_detections_ts <= DETECTION_HOLD_SEC:
-                        detections = list(self._latest_detections)
-                    else:
-                        detections = []
-                view, detections = _render_preview(frame, detections, scanner.zoom)
-                if detections or scanner.overlay.active_banner(now=ts) or scanner.config.roi is not None:
-                    annotated = scanner.overlay.draw(
-                        view,
-                        detections,
-                        now=ts,
-                        roi=scanner.config.roi,
-                        scan_count=None,
-                    )
-                else:
-                    annotated = view
-                ok, buf = cv2.imencode(".jpg", annotated, encode_params)
-                if ok:
-                    self._publish_jpeg(buf.tobytes())
+            if not fresh:
+                continue
+            try:
+                self._publish_view(scanners, encode_params)
             except Exception as exc:
                 print(f"[zinq-web] stream frame error: {exc}", flush=True)
+
+    def _publish_view(self, scanners: List[BarcodeScanner], encode_params: List[int]) -> None:
+        now = time.monotonic()
+        with self._decode_lock:
+            current = [
+                list(self._detections[i][0])
+                if i in self._detections and now - self._detections[i][1] <= DETECTION_HOLD_SEC
+                else []
+                for i in range(len(scanners))
+            ]
+        if len(scanners) == 1:
+            view, detections = _render_preview(self._latest_frames[0][0], current[0], scanners[0].zoom)
+        else:
+            frames = [
+                self._latest_frames[i][0]
+                if i in self._latest_frames and now - self._latest_frames[i][1] <= STALE_FRAME_SEC
+                else np.full((720, 1280, 3), 18, dtype=np.uint8)
+                for i in range(2)
+            ]
+            layout = self._layout
+            left, right = (1, 0) if layout.swapped else (0, 1)
+            view, detections = self._stitcher.render(
+                frames[left], frames[right], (current[left], current[right]), layout, self._zoom
+            )
+        overlay = scanners[0].overlay
+        roi = scanners[0].config.roi if len(scanners) == 1 else None
+        if detections or overlay.active_banner(now=now) or roi is not None:
+            view = overlay.draw(view, detections, now=now, roi=roi, scan_count=None)
+        ok, buf = cv2.imencode(".jpg", view, encode_params)
+        if ok:
+            self._publish_jpeg(buf.tobytes())
 
     def _publish_jpeg(self, jpeg_bytes: bytes) -> None:
         with self._frame_cond:
@@ -368,39 +421,48 @@ class LiveWebScanner:
 
     def _status_dict_locked(self) -> Dict[str, Any]:
         cam = self._current_config.camera
-        width, height = cam.width, cam.height
-        fps: float = float(cam.fps)
-        focus_state: Dict[str, Any] = {
-            "supported": False,
-            "autofocus": cam.autofocus,
-            "focus": cam.focus if cam.focus is not None else 128,
-            "min": 0,
-            "max": FOCUS_MAX,
+        cameras = [
+            {
+                "device": scanner.config.camera.device,
+                "width": scanner._camera.actual_size[0],
+                "height": scanner._camera.actual_size[1],
+                "fps": scanner._camera.actual_fps,
+                "decode_fps": round(1.0 / self._decode_intervals[i], 1) if self._decode_intervals.get(i) else 0.0,
+                "focus": scanner._camera.get_focus_state(),
+            }
+            for i, scanner in enumerate(self._scanners)
+        ]
+        first = cameras[0] if cameras else {
+            "width": cam.width,
+            "height": cam.height,
+            "fps": float(cam.fps),
+            "decode_fps": 0.0,
+            "focus": {
+                "supported": False,
+                "autofocus": cam.autofocus,
+                "focus": cam.focus if cam.focus is not None else 128,
+                "min": 0,
+                "max": FOCUS_MAX,
+            },
         }
-        if self._scanner is not None and self._running:
-            width, height = self._scanner._camera.actual_size
-            fps = self._scanner._camera.actual_fps
-            focus_state = self._scanner._camera.get_focus_state()
         return {
+            **first,
             "running": self._running,
             "device": cam.device,
             "kind": cam.kind,
-            "width": width,
-            "height": height,
-            "fps": fps,
-            "decode_fps": round(1.0 / self._decode_interval, 1) if self._decode_interval else 0.0,
             "cooldown_sec": self._current_config.cooldown_sec,
             "error": self._error,
             "total_scans": self._read_repo.count(),
-            "focus": focus_state,
             "zoom": self._zoom,
+            "cameras": cameras,
+            "pair": self._pair,
+            "layout": asdict(self._layout) if len(self._scanners) == 2 else None,
         }
 
     def set_focus(self, autofocus: bool, focus: Optional[int] = None) -> Dict[str, Any]:
         with self._lock:
-            if self._scanner is None or not self._running:
-                return self._status_dict_locked()
-            self._scanner._camera.set_focus(autofocus=autofocus, focus=focus)
+            for scanner in self._scanners:
+                scanner._camera.set_focus(autofocus=autofocus, focus=focus)
             status = self._status_dict_locked()
         self._broadcast({"type": "status", "data": status})
         return status
@@ -408,9 +470,37 @@ class LiveWebScanner:
     def set_zoom(self, zoom: float) -> Dict[str, Any]:
         with self._lock:
             self._zoom = zoom
-            if self._scanner is not None:
-                self._scanner.zoom = zoom
+            for scanner in self._scanners:
+                scanner.zoom = self._decode_zoom()
             status = self._status_dict_locked()
+        self._broadcast({"type": "status", "data": status})
+        return status
+
+    def set_layout(self, **changes: Any) -> Dict[str, Any]:
+        with self._lock:
+            return self._save_layout_locked(replace(self._layout, **changes))
+
+    def reset_layout(self) -> Dict[str, Any]:
+        with self._lock:
+            return self._save_layout_locked(StitchLayout(swapped=self._layout.swapped))
+
+    def auto_layout(self) -> Optional[Dict[str, Any]]:
+        """Align the two views from what both cameras see; None means they share too little."""
+        with self._lock:
+            pairs = []
+            for _ in range(ALIGN_MOMENTS):
+                frames = dict(self._latest_frames)
+                if len(self._scanners) != 2 or len(frames) != 2:
+                    return None
+                pairs.append((frames[0][0], frames[1][0]))
+                time.sleep(0.4)
+            layout = auto_align(pairs)
+            return self._save_layout_locked(layout) if layout else None
+
+    def _save_layout_locked(self, layout: StitchLayout) -> Dict[str, Any]:
+        self._layout = layout.clamped()
+        self._layout_path.write_text(json.dumps(asdict(self._layout)), encoding="utf-8")
+        status = self._status_dict_locked()
         self._broadcast({"type": "status", "data": status})
         return status
 
@@ -455,6 +545,13 @@ class FocusRequest(BaseModel):
 
 class ZoomRequest(BaseModel):
     zoom: Literal[1, 2, 3] = 1
+
+
+class LayoutRequest(BaseModel):
+    left_height: Optional[float] = None
+    right_height: Optional[float] = None
+    overlap: Optional[float] = None
+    swapped: Optional[bool] = None
 
 
 def create_app(
@@ -576,6 +673,24 @@ def create_app(
     async def update_zoom(req: ZoomRequest) -> Dict[str, Any]:
         return await asyncio.to_thread(manager.set_zoom, float(req.zoom))
 
+    @app.post("/api/layout")
+    async def update_layout(req: LayoutRequest) -> Dict[str, Any]:
+        return await asyncio.to_thread(lambda: manager.set_layout(**req.model_dump(exclude_none=True)))
+
+    @app.post("/api/layout/reset")
+    async def reset_layout() -> Dict[str, Any]:
+        return await asyncio.to_thread(manager.reset_layout)
+
+    @app.post("/api/layout/auto")
+    async def auto_layout() -> Dict[str, Any]:
+        status = await asyncio.to_thread(manager.auto_layout)
+        if status is None:
+            raise HTTPException(
+                status_code=409,
+                detail="Not enough matching detail. Clear people from the area both cameras see and retry, or use the buttons.",
+            )
+        return status
+
     return app
 
 
@@ -589,9 +704,9 @@ def build_parser() -> argparse.ArgumentParser:
         default="usb",
         help="Camera source type (default: usb)",
     )
-    parser.add_argument("--device", default="0", help="Camera index or GStreamer pipeline (default: 0)")
-    parser.add_argument("--width", type=int, default=None, help="Capture width (default: 3840, or 1920 for csi)")
-    parser.add_argument("--height", type=int, default=None, help="Capture height (default: 2160, or 1080 for csi)")
+    parser.add_argument("--device", default="0", help='Camera index, "LEFT,RIGHT" indexes for a joined view, or GStreamer pipeline (default: 0)')
+    parser.add_argument("--width", type=int, default=None, help="Capture width (default: 3840, 2560 for two cameras, 1920 for csi)")
+    parser.add_argument("--height", type=int, default=None, help="Capture height (default: 2160, 1440 for two cameras, 1080 for csi)")
     parser.add_argument("--fps", type=int, default=30, help="Target FPS (default: 30)")
     parser.add_argument("--flip-method", type=int, default=0, help="Jetson CSI flip method")
     parser.add_argument("--cooldown", type=float, default=4.0, help="Duplicate cooldown seconds (default: 4.0)")
@@ -606,6 +721,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     device: int | str = int(args.device) if str(args.device).isdigit() else args.device
     # Argus rejects sizes a CSI sensor lacks instead of falling back like UVC does.
     default_w, default_h = (1920, 1080) if args.camera_kind == "csi" else (3840, 2160)
+    if len(parse_devices(device)) == 2:
+        # Two 4K streams drop a 4-core laptop to about 10 fps and halve the decode rate.
+        default_w, default_h = 2560, 1440
     cfg = ScannerConfig(
         camera=CameraConfig(
             kind=args.camera_kind,

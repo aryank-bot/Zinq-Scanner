@@ -44,6 +44,7 @@ class BarcodeScanner:
             try_invert=self.config.try_invert,
             try_denoise=self.config.try_denoise,
             long_range=self.config.long_range,
+            workers=self.config.decode_workers,
         )
         self._gate = ScanGate(
             confirm_frames_1d=self.config.confirm_frames_1d,

@@ -36,6 +36,7 @@ class ScannerConfig:
     try_invert: bool = True
     try_denoise: bool = False
     long_range: bool = True
+    decode_workers: int = 4
     confirm_frames_1d: int = 2
     confirm_frames_2d: int = 1
     confirm_window_sec: float = 2.0  # must span two decodes, even on a slow machine

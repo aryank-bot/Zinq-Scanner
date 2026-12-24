@@ -81,6 +81,18 @@ python app.py --device 0
 
 Open http://127.0.0.1:8000. The web app captures at 3840x2160 @ 30 fps and falls back to 1920x1080, then 1280x720, if the camera has no 4K mode. CSI cameras default to 1920x1080. Change this with `--width`, `--height` and `--fps`. The desktop CLI (`run_scanner.py run`) still defaults to 1280x720.
 
+### Two cameras side by side
+
+```bash
+python app.py --device 0,2
+```
+
+`--device LEFT,RIGHT` joins two cameras into one picture and reads codes from both. A code that both cameras see is saved once. Each camera captures at 2560x1440 by default, because two 4K streams are too much for a 4-core laptop; add `--width 3840 --height 2160` for more range at a lower frame rate.
+
+**Auto-align** lines the pictures up from objects both cameras can see. The height and overlap buttons fine-tune the result, **Swap sides** exchanges left and right, and the layout is remembered in `data/stitch.json`. The join is exact at one distance only: things much nearer or farther than that show a step at the seam. Only the rows both cameras cover are shown, but codes are read from each camera's whole picture. Camera indexes can change when you replug a camera.
+
+### Range and zoom
+
 The preview is scaled to 1080p, but codes are read from the full-resolution frame. The decoder finds code-like regions anywhere in the frame, cuts them out, turns tilted barcodes upright, upscales them and reads each one, so several codes can be read at once. `/api/status` reports the current speed as `decode_fps`. Set `ScannerConfig(long_range=False)` to read only the whole frame instead; at 4K that is slower and misses more small codes.
 
 The **1x / 2x / 3x** buttons (or `POST /api/zoom` with `{"zoom": 2}`) are digital zoom: they limit the preview and decoding to the center of the frame. They add no optical detail.
