@@ -73,6 +73,24 @@ If you installed the package with `pip install -e . --no-deps`, you can replace 
 
 ---
 
+## Live Web App and Long-Range Scanning
+
+```bash
+python app.py --device 0
+```
+
+Open http://127.0.0.1:8000. The web app captures at 3840x2160 @ 30 fps and falls back to 1920x1080, then 1280x720, if the camera has no 4K mode. CSI cameras default to 1920x1080. Change this with `--width`, `--height` and `--fps`. The desktop CLI (`run_scanner.py run`) still defaults to 1280x720.
+
+The preview is scaled to 1080p, but decoding uses the full-resolution frame. When a direct read finds nothing, the decoder retries on upscaled, contrast-enhanced crops of code-like regions. Set `ScannerConfig(long_range=False)` to turn this off and save CPU.
+
+The **1x / 2x / 3x** buttons (or `POST /api/zoom` with `{"zoom": 2}`) are digital zoom: they limit the preview and decoding to the center of the frame. They add no optical detail.
+
+Range depends on how many pixels the code covers. A 1D barcode needs more than about 1 pixel per module (an EAN-13 is 95 modules wide), so a small retail barcode can be out of reach at 2-3 m on a wide-angle webcam. Use a larger printed code or a narrower lens for those distances.
+
+The app has no login. Keep the default `--host 127.0.0.1` unless you want everyone on your network to see the camera and scans.
+
+---
+
 ## Running on Jetson Orin Nano (JetPack 6)
 
 > **Important JetPack 6 note:** JetPack 6 ships system OpenCV 4.8.0 compiled **with GStreamer support** (required for CSI cameras via `nvarguscamerasrc`). Do **not** install `opencv-python` from PyPI on Jetson, or it will shadow JetPack's OpenCV and disable GStreamer.

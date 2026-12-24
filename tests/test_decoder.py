@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
+import pytest
 import zxingcpp
 
 from zinq_scanner.decoder import ZxingDecoder
@@ -69,3 +70,42 @@ def test_format_filter_and_roi_offset() -> None:
     ys = [p[1] for p in det.polygon]
     assert min(xs) >= ox
     assert min(ys) >= oy
+
+
+@pytest.mark.parametrize(
+    ("payload", "fmt", "width"),
+    [
+        ("HTTPS://ZINQ.IN/A1", zxingcpp.BarcodeFormat.QRCode, 40),
+        ("5901234123457", zxingcpp.BarcodeFormat.EAN13, 140),
+        ("ZINQ-42", zxingcpp.BarcodeFormat.Code128, 140),
+    ],
+)
+def test_long_range_decodes_tiny_code_in_soft_noisy_4k_frame(
+    payload: str, fmt: zxingcpp.BarcodeFormat, width: int
+) -> None:
+    """Widths sit just above 1 px per module (21, 95 and 112 modules); below that no decoder can work."""
+    barcode = zxingcpp.create_barcode(payload, fmt)
+    img = np.array(zxingcpp.write_barcode_to_image(barcode, scale=10, add_quiet_zones=False))
+    ys, xs = np.where(img < 128)
+    img = img[ys.min() : ys.max() + 1, xs.min() : xs.max() + 1]
+    code = cv2.resize(img, (width, round(img.shape[0] * width / img.shape[1])), interpolation=cv2.INTER_AREA)
+    code = cv2.copyMakeBorder(code, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
+    code = (code * 0.7 + 40).astype(np.uint8)
+
+    x, y = 2900, 1500
+    scene = np.full((2160, 3840), 120, dtype=np.uint8)
+    scene[y : y + code.shape[0], x : x + code.shape[1]] = code
+    scene = cv2.GaussianBlur(scene, (0, 0), 0.6)
+    noise = np.random.default_rng(7).normal(0, 3, scene.shape)
+    frame = cv2.cvtColor(np.clip(scene + noise, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+
+    decoder = ZxingDecoder()
+    try:
+        detections = decoder.decode(frame)
+    finally:
+        decoder.close()
+
+    assert [d.payload for d in detections] == [payload]
+    for px, py in detections[0].polygon:
+        assert x <= px <= x + code.shape[1]
+        assert y <= py <= y + code.shape[0]

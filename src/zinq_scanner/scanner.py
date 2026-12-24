@@ -3,6 +3,7 @@ from __future__ import annotations
 import signal
 import threading
 import time
+from dataclasses import replace
 from typing import Callable, Iterator, List, Optional, Tuple
 
 import cv2
@@ -16,6 +17,13 @@ from .storage import ScanRepository
 from .types import RawDetection, ScanEvent, ScannerConfig
 
 ScanCallback = Callable[[ScanEvent], None]
+
+
+def center_crop_box(width: int, height: int, zoom: float) -> Tuple[int, int, int, int]:
+    """Return the centered (x0, y0, x1, y1) region that a digital zoom factor shows."""
+    crop_w, crop_h = int(width / zoom), int(height / zoom)
+    x0, y0 = (width - crop_w) // 2, (height - crop_h) // 2
+    return x0, y0, x0 + crop_w, y0 + crop_h
 
 
 class BarcodeScanner:
@@ -35,6 +43,7 @@ class BarcodeScanner:
             try_downscale=self.config.try_downscale,
             try_invert=self.config.try_invert,
             try_denoise=self.config.try_denoise,
+            long_range=self.config.long_range,
         )
         self._gate = ScanGate(
             confirm_frames_1d=self.config.confirm_frames_1d,
@@ -49,6 +58,7 @@ class BarcodeScanner:
         self._stop = threading.Event()
         self._started = False
         self._scan_count = 0
+        self.zoom: float = 1.0
 
     def on_scan(self, callback: ScanCallback) -> ScanCallback:
         """Decorator/method to register a callback invoked on each confirmed ScanEvent."""
@@ -65,6 +75,9 @@ class BarcodeScanner:
         if self._started:
             self._camera.stop()
             self._started = False
+        close_decoder = getattr(self._decoder, "close", None)
+        if close_decoder is not None:
+            close_decoder()
         self.repo.close()
 
     def __enter__(self) -> "BarcodeScanner":
@@ -84,7 +97,7 @@ class BarcodeScanner:
     ) -> Tuple[List[RawDetection], List[ScanEvent]]:
         """Decode one frame, apply confirmation/cooldown gating, persist matches, and dispatch callbacks."""
         ts = time.monotonic() if now is None else now
-        detections = self._decoder.decode(frame_bgr)
+        detections = self._decode(frame_bgr)
         events: List[ScanEvent] = []
         for det in detections:
             ok, digest = self._gate.should_emit(det, ts)
@@ -97,6 +110,16 @@ class BarcodeScanner:
                 cb(event)
             events.append(event)
         return detections, events
+
+    def _decode(self, frame_bgr: np.ndarray) -> List[RawDetection]:
+        zoom = self.zoom
+        if zoom <= 1.0:
+            return self._decoder.decode(frame_bgr)
+        x0, y0, x1, y1 = center_crop_box(frame_bgr.shape[1], frame_bgr.shape[0], zoom)
+        return [
+            replace(det, polygon=tuple((x + x0, y + y0) for x, y in det.polygon))
+            for det in self._decoder.decode(frame_bgr[y0:y1, x0:x1])
+        ]
 
     def iter_scans(self) -> Iterator[ScanEvent]:
         """Yield ScanEvent objects in real time as barcodes/QR codes are scanned."""

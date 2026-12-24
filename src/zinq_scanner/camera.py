@@ -10,6 +10,9 @@ import numpy as np
 
 from .types import CameraConfig
 
+FOCUS_MAX = 1023
+_FALLBACK_SIZES = ((1920, 1080), (1280, 720))
+
 
 def build_csi_pipeline(cfg: CameraConfig) -> str:
     """Build an NVIDIA Argus GStreamer pipeline for Jetson CSI cameras."""
@@ -45,7 +48,7 @@ def _apply_windows_dshow_focus(
         "autofocus": autofocus,
         "focus": int(focus) if focus is not None else 128,
         "min": 0,
-        "max": 255,
+        "max": FOCUS_MAX,
     }
     cap = cv2.VideoCapture(_normalize_device(device), cv2.CAP_DSHOW)
     if not cap.isOpened():
@@ -62,7 +65,7 @@ def _apply_windows_dshow_focus(
             else:
                 cap.set(cv2.CAP_PROP_AUTOFOCUS, 0)
                 if focus is not None:
-                    cap.set(cv2.CAP_PROP_FOCUS, max(0, min(255, int(focus))))
+                    cap.set(cv2.CAP_PROP_FOCUS, max(0, min(FOCUS_MAX, int(focus))))
             for _ in range(max(1, settle_frames)):
                 cap.read()
                 time.sleep(0.03)
@@ -71,7 +74,7 @@ def _apply_windows_dshow_focus(
             if af_after >= 0:
                 state["autofocus"] = bool(round(af_after))
             if f_after >= 0:
-                state["focus"] = max(0, min(255, int(round(f_after))))
+                state["focus"] = max(0, min(FOCUS_MAX, int(round(f_after))))
     finally:
         cap.release()
     return state
@@ -100,11 +103,17 @@ def _open_usb_capture(cfg: CameraConfig) -> cv2.VideoCapture:
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, cfg.width)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cfg.height)
 
-        actual_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        actual_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        if (actual_w < cfg.width or actual_h < cfg.height) and cfg.width > 1280:
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+        want_w, want_h = cfg.width, cfg.height
+        for next_w, next_h in _FALLBACK_SIZES:
+            actual_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+            actual_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            if actual_w >= want_w and actual_h >= want_h:
+                break
+            if next_w >= want_w:
+                continue
+            want_w, want_h = next_w, next_h
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, want_w)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, want_h)
 
         cap.set(cv2.CAP_PROP_FPS, cfg.fps)
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
@@ -134,6 +143,7 @@ class ThreadedCamera:
         self._frame_ts: float = 0.0
         self._actual_width: int = cfg.width
         self._actual_height: int = cfg.height
+        self._actual_fps: float = float(cfg.fps)
 
         self._focus_lock = threading.Lock()
         self._pending_focus: Optional[Tuple[bool, Optional[int]]] = None
@@ -146,6 +156,10 @@ class ThreadedCamera:
     def actual_size(self) -> Tuple[int, int]:
         return self._actual_width, self._actual_height
 
+    @property
+    def actual_fps(self) -> float:
+        return self._actual_fps
+
     def get_focus_state(self) -> Dict[str, Any]:
         with self._focus_lock:
             return {
@@ -153,12 +167,12 @@ class ThreadedCamera:
                 "autofocus": self._autofocus,
                 "focus": self._focus_value,
                 "min": 0,
-                "max": 255,
+                "max": FOCUS_MAX,
             }
 
     def set_focus(self, autofocus: bool, focus: Optional[int] = None) -> Dict[str, Any]:
         """Queue a focus update to be applied safely on the camera capture thread."""
-        clamped = None if focus is None else max(0, min(255, int(focus)))
+        clamped = None if focus is None else max(0, min(FOCUS_MAX, int(focus)))
         with self._focus_lock:
             self._pending_focus = (bool(autofocus), clamped)
             self._focus_applied.clear()
@@ -171,7 +185,7 @@ class ThreadedCamera:
             self._focus_supported = bool(state.get("supported", False))
             self._autofocus = bool(state.get("autofocus", self._autofocus))
             if state.get("focus") is not None:
-                self._focus_value = max(0, min(255, int(state["focus"])))
+                self._focus_value = max(0, min(FOCUS_MAX, int(state["focus"])))
 
     def _read_focus_from_cap(self) -> None:
         if self._cap is None:
@@ -184,7 +198,7 @@ class ThreadedCamera:
             if af_val >= 0:
                 self._autofocus = bool(round(af_val))
             if f_val >= 0:
-                self._focus_value = max(0, min(255, int(round(f_val))))
+                self._focus_value = max(0, min(FOCUS_MAX, int(round(f_val))))
 
     def _apply_pending_focus(self) -> None:
         with self._focus_lock:
@@ -229,7 +243,7 @@ class ThreadedCamera:
                     self._cfg.device,
                     autofocus=self._cfg.autofocus,
                     focus=self._cfg.focus,
-                    settle_frames=12 if self._cfg.autofocus else 5,
+                    settle_frames=6 if self._cfg.autofocus else 3,
                 )
                 self._store_focus_state(state)
             self._cap = _open_usb_capture(self._cfg)
@@ -242,8 +256,11 @@ class ThreadedCamera:
 
         w = int(self._cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         h = int(self._cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        fps = float(self._cap.get(cv2.CAP_PROP_FPS))
         if w > 0 and h > 0:
             self._actual_width, self._actual_height = w, h
+        if fps > 0:
+            self._actual_fps = round(fps, 1)
         if sys.platform != "win32" or self._cfg.kind != "usb":
             self._read_focus_from_cap()
 
@@ -268,14 +285,18 @@ class ThreadedCamera:
             self._new_frame.set()
 
     def read_latest(self, timeout: float = 1.0) -> Optional[Tuple[np.ndarray, float]]:
-        """Wait for and return a copy of the newest frame and its monotonic timestamp."""
+        """Wait for and return the newest frame and its monotonic timestamp.
+
+        Treat the frame as read-only: it is not copied, because copying 24 MB per 4K
+        frame costs about a quarter of the preview frame rate.
+        """
         if not self._new_frame.wait(timeout=timeout):
             return None
         with self._lock:
             self._new_frame.clear()
             if self._frame is None:
                 return None
-            return self._frame.copy(), self._frame_ts
+            return self._frame, self._frame_ts
 
     def stop(self) -> None:
         self._stop.set()

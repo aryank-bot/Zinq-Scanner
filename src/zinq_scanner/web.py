@@ -8,7 +8,7 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, AsyncIterator, Dict, List, Optional, Set
+from typing import Any, AsyncIterator, Dict, List, Literal, Optional, Sequence, Set
 
 import cv2
 import numpy as np
@@ -16,12 +16,33 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 
+from .camera import FOCUS_MAX
 from .overlay import format_scan_banner
-from .scanner import BarcodeScanner
+from .scanner import BarcodeScanner, center_crop_box
 from .storage import ScanRepository
-from .types import CameraConfig, ScanEvent, ScannerConfig
+from .types import CameraConfig, RawDetection, ScanEvent, ScannerConfig
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+PREVIEW_SIZE = (1920, 1080)
+# A live 4K decode can take about a second, so boxes stay up until the next result
+# replaces them. This only limits how long they last if decoding stalls.
+DETECTION_HOLD_SEC = 1.5
+
+
+def _render_preview(
+    frame: np.ndarray, detections: Sequence[RawDetection], zoom: float
+) -> tuple[np.ndarray, List[RawDetection]]:
+    """Crop to the zoomed view, shrink to preview size, and move detections to match."""
+    x0, y0, x1, y1 = center_crop_box(frame.shape[1], frame.shape[0], zoom)
+    view = frame[y0:y1, x0:x1]
+    scale = min(1.0, PREVIEW_SIZE[0] / view.shape[1], PREVIEW_SIZE[1] / view.shape[0])
+    if scale < 1.0:
+        view = cv2.resize(view, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    moved = [
+        replace(det, polygon=tuple((int((x - x0) * scale), int((y - y0) * scale)) for x, y in det.polygon))
+        for det in detections
+    ]
+    return view, moved
 
 
 def _serialize_row(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -91,6 +112,7 @@ class LiveWebScanner:
         self._base_config = config
         self._current_config = config
         self._auto_start_camera = auto_start_camera
+        self._zoom: float = 1.0
         self._lock = threading.Lock()
         self._frame_cond = threading.Condition()
         self._latest_jpeg: bytes = _render_status_frame(
@@ -102,6 +124,12 @@ class LiveWebScanner:
         self._scanner: Optional[BarcodeScanner] = None
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        self._decode_thread: Optional[threading.Thread] = None
+        self._decode_lock = threading.Lock()
+        self._decode_event = threading.Event()
+        self._decode_frame: Optional[tuple[np.ndarray, float]] = None
+        self._latest_detections: List[Any] = []
+        self._latest_detections_ts: float = 0.0
         self._running: bool = False
         self._error: Optional[str] = None
 
@@ -123,11 +151,19 @@ class LiveWebScanner:
 
     def _stop_active_locked(self) -> None:
         self._stop_event.set()
+        self._decode_event.set()
         if self._scanner is not None:
             self._scanner.stop()
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=2.5)
         self._thread = None
+        if self._decode_thread is not None and self._decode_thread.is_alive():
+            self._decode_thread.join(timeout=2.5)
+        self._decode_thread = None
+        with self._decode_lock:
+            self._decode_frame = None
+            self._latest_detections = []
+            self._latest_detections_ts = 0.0
         if self._scanner is not None:
             try:
                 self._scanner.close()
@@ -150,6 +186,7 @@ class LiveWebScanner:
             self._error = None
 
             scanner = BarcodeScanner(new_cfg)
+            scanner.zoom = self._zoom
             scanner.on_scan(self._handle_scan_event)
 
             try:
@@ -174,10 +211,18 @@ class LiveWebScanner:
             self._scanner = scanner
             self._running = True
             self._stop_event.clear()
+            self._decode_event.clear()
+            self._decode_thread = threading.Thread(
+                target=self._decode_loop,
+                args=(scanner,),
+                name="zinq-web-decode",
+                daemon=True,
+            )
+            self._decode_thread.start()
             self._thread = threading.Thread(
                 target=self._capture_loop,
                 args=(scanner,),
-                name="scanbot-web-capture",
+                name="zinq-web-stream",
                 daemon=True,
             )
             self._thread.start()
@@ -227,27 +272,57 @@ class LiveWebScanner:
 
         threading.Thread(target=_flush_and_notify, name="scanbot-sse-notify", daemon=True).start()
 
+    def _decode_loop(self, scanner: BarcodeScanner) -> None:
+        while not self._stop_event.is_set():
+            if not self._decode_event.wait(timeout=0.4):
+                continue
+            with self._decode_lock:
+                self._decode_event.clear()
+                item = self._decode_frame
+                self._decode_frame = None
+            if item is None:
+                continue
+            frame, ts = item
+            try:
+                detections, _ = scanner.process_frame(frame, now=ts)
+                with self._decode_lock:
+                    self._latest_detections = detections
+                    self._latest_detections_ts = time.monotonic()
+            except Exception as exc:
+                print(f"[zinq-web] decode error: {exc}", flush=True)
+            time.sleep(0.03)
+
     def _capture_loop(self, scanner: BarcodeScanner) -> None:
-        encode_params = [int(cv2.IMWRITE_JPEG_QUALITY), 89]
+        encode_params = [int(cv2.IMWRITE_JPEG_QUALITY), 95]
         while not self._stop_event.is_set():
             sample = scanner._camera.read_latest(timeout=0.4)
             if sample is None:
                 continue
             frame, ts = sample
             try:
-                detections, _ = scanner.process_frame(frame, now=ts)
-                annotated = scanner.overlay.draw(
-                    frame,
-                    detections,
-                    now=ts,
-                    roi=scanner.config.roi,
-                    scan_count=None,
-                )
+                with self._decode_lock:
+                    self._decode_frame = (frame, ts)
+                    self._decode_event.set()
+                    if time.monotonic() - self._latest_detections_ts <= DETECTION_HOLD_SEC:
+                        detections = list(self._latest_detections)
+                    else:
+                        detections = []
+                view, detections = _render_preview(frame, detections, scanner.zoom)
+                if detections or scanner.overlay.active_banner(now=ts) or scanner.config.roi is not None:
+                    annotated = scanner.overlay.draw(
+                        view,
+                        detections,
+                        now=ts,
+                        roi=scanner.config.roi,
+                        scan_count=None,
+                    )
+                else:
+                    annotated = view
                 ok, buf = cv2.imencode(".jpg", annotated, encode_params)
                 if ok:
                     self._publish_jpeg(buf.tobytes())
             except Exception as exc:
-                print(f"[scanbot-web] frame processing error: {exc}", flush=True)
+                print(f"[zinq-web] stream frame error: {exc}", flush=True)
 
     def _publish_jpeg(self, jpeg_bytes: bytes) -> None:
         with self._frame_cond:
@@ -290,15 +365,17 @@ class LiveWebScanner:
     def _status_dict_locked(self) -> Dict[str, Any]:
         cam = self._current_config.camera
         width, height = cam.width, cam.height
+        fps: float = float(cam.fps)
         focus_state: Dict[str, Any] = {
             "supported": False,
             "autofocus": cam.autofocus,
             "focus": cam.focus if cam.focus is not None else 128,
             "min": 0,
-            "max": 255,
+            "max": FOCUS_MAX,
         }
         if self._scanner is not None and self._running:
             width, height = self._scanner._camera.actual_size
+            fps = self._scanner._camera.actual_fps
             focus_state = self._scanner._camera.get_focus_state()
         return {
             "running": self._running,
@@ -306,11 +383,12 @@ class LiveWebScanner:
             "kind": cam.kind,
             "width": width,
             "height": height,
-            "fps": cam.fps,
+            "fps": fps,
             "cooldown_sec": self._current_config.cooldown_sec,
             "error": self._error,
             "total_scans": self._read_repo.count(),
             "focus": focus_state,
+            "zoom": self._zoom,
         }
 
     def set_focus(self, autofocus: bool, focus: Optional[int] = None) -> Dict[str, Any]:
@@ -318,6 +396,15 @@ class LiveWebScanner:
             if self._scanner is None or not self._running:
                 return self._status_dict_locked()
             self._scanner._camera.set_focus(autofocus=autofocus, focus=focus)
+            status = self._status_dict_locked()
+        self._broadcast({"type": "status", "data": status})
+        return status
+
+    def set_zoom(self, zoom: float) -> Dict[str, Any]:
+        with self._lock:
+            self._zoom = zoom
+            if self._scanner is not None:
+                self._scanner.zoom = zoom
             status = self._status_dict_locked()
         self._broadcast({"type": "status", "data": status})
         return status
@@ -359,6 +446,10 @@ class CameraSwitchRequest(BaseModel):
 class FocusRequest(BaseModel):
     autofocus: bool = True
     focus: Optional[int] = None
+
+
+class ZoomRequest(BaseModel):
+    zoom: Literal[1, 2, 3] = 1
 
 
 def create_app(
@@ -476,6 +567,10 @@ def create_app(
     async def update_focus(req: FocusRequest) -> Dict[str, Any]:
         return await asyncio.to_thread(manager.set_focus, req.autofocus, req.focus)
 
+    @app.post("/api/zoom")
+    async def update_zoom(req: ZoomRequest) -> Dict[str, Any]:
+        return await asyncio.to_thread(manager.set_zoom, float(req.zoom))
+
     return app
 
 
@@ -490,8 +585,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Camera source type (default: usb)",
     )
     parser.add_argument("--device", default="0", help="Camera index or GStreamer pipeline (default: 0)")
-    parser.add_argument("--width", type=int, default=1920, help="Capture width (default: 1920)")
-    parser.add_argument("--height", type=int, default=1080, help="Capture height (default: 1080)")
+    parser.add_argument("--width", type=int, default=None, help="Capture width (default: 3840, or 1920 for csi)")
+    parser.add_argument("--height", type=int, default=None, help="Capture height (default: 2160, or 1080 for csi)")
     parser.add_argument("--fps", type=int, default=30, help="Target FPS (default: 30)")
     parser.add_argument("--flip-method", type=int, default=0, help="Jetson CSI flip method")
     parser.add_argument("--cooldown", type=float, default=4.0, help="Duplicate cooldown seconds (default: 4.0)")
@@ -504,12 +599,14 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     args = build_parser().parse_args(argv)
     device: int | str = int(args.device) if str(args.device).isdigit() else args.device
+    # Argus rejects sizes a CSI sensor lacks instead of falling back like UVC does.
+    default_w, default_h = (1920, 1080) if args.camera_kind == "csi" else (3840, 2160)
     cfg = ScannerConfig(
         camera=CameraConfig(
             kind=args.camera_kind,
             device=device,
-            width=args.width,
-            height=args.height,
+            width=args.width or default_w,
+            height=args.height or default_h,
             fps=args.fps,
             flip_method=args.flip_method,
         ),

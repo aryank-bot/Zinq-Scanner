@@ -7,7 +7,7 @@ import numpy as np
 import zxingcpp
 
 from zinq_scanner import BarcodeScanner, ScannerConfig
-from zinq_scanner.web import LiveWebScanner, create_app
+from zinq_scanner.web import LiveWebScanner, _render_preview, create_app
 
 
 def _make_qr_frame(text: str) -> np.ndarray:
@@ -64,7 +64,29 @@ def test_create_app_registers_routes(tmp_path: Path) -> None:
     assert "/api/status" in paths
     assert "/api/camera" in paths
     assert "/api/focus" in paths
-    assert cfg.camera.width == 1920
-    assert cfg.camera.height == 1080
+    assert "/api/zoom" in paths
+    assert (cfg.camera.width, cfg.camera.height, cfg.camera.fps) == (3840, 2160, 30)
     assert cfg.camera.autofocus is True
     app.state.scanner_manager.stop()
+
+
+def test_zoomed_scan_keeps_full_frame_coordinates_and_preview_matches(tmp_path: Path) -> None:
+    frame = np.full((2160, 3840, 3), 255, dtype=np.uint8)
+    frame[900:1260, 1680:2160] = _make_qr_frame("ZOOM-1")
+    scanner = BarcodeScanner(ScannerConfig(data_dir=tmp_path))
+    try:
+        scanner.zoom = 2.0
+        detections, events = scanner.process_frame(frame, now=1.0)
+        assert [e.payload for e in events] == ["ZOOM-1"]
+        xs = [x for x, _ in detections[0].polygon]
+        assert 1800 <= min(xs) < max(xs) <= 2040
+
+        view, moved = _render_preview(frame, detections, 2.0)
+        assert view.shape[:2] == (1080, 1920)
+        assert min(x for x, _ in moved[0].polygon) == min(xs) - 960
+
+        view, moved = _render_preview(frame, detections, 1.0)
+        assert view.shape[:2] == (1080, 1920)
+        assert min(x for x, _ in moved[0].polygon) == min(xs) // 2
+    finally:
+        scanner.close()
