@@ -24,9 +24,8 @@ from .types import CameraConfig, RawDetection, ScanEvent, ScannerConfig
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 PREVIEW_SIZE = (1920, 1080)
-# A live 4K decode can take about a second, so boxes stay up until the next result
-# replaces them. This only limits how long they last if decoding stalls.
-DETECTION_HOLD_SEC = 1.5
+# Boxes stay up until the next decode replaces them; this caps them if decoding stalls.
+DETECTION_HOLD_SEC = 0.7
 
 
 def _render_preview(
@@ -130,6 +129,7 @@ class LiveWebScanner:
         self._decode_frame: Optional[tuple[np.ndarray, float]] = None
         self._latest_detections: List[Any] = []
         self._latest_detections_ts: float = 0.0
+        self._decode_interval: float = 0.0
         self._running: bool = False
         self._error: Optional[str] = None
 
@@ -164,6 +164,7 @@ class LiveWebScanner:
             self._decode_frame = None
             self._latest_detections = []
             self._latest_detections_ts = 0.0
+            self._decode_interval = 0.0
         if self._scanner is not None:
             try:
                 self._scanner.close()
@@ -286,11 +287,14 @@ class LiveWebScanner:
             try:
                 detections, _ = scanner.process_frame(frame, now=ts)
                 with self._decode_lock:
+                    done = time.monotonic()
+                    if self._latest_detections_ts:
+                        interval = done - self._latest_detections_ts
+                        self._decode_interval += ((interval - self._decode_interval) * 0.1) if self._decode_interval else interval
                     self._latest_detections = detections
-                    self._latest_detections_ts = time.monotonic()
+                    self._latest_detections_ts = done
             except Exception as exc:
                 print(f"[zinq-web] decode error: {exc}", flush=True)
-            time.sleep(0.03)
 
     def _capture_loop(self, scanner: BarcodeScanner) -> None:
         encode_params = [int(cv2.IMWRITE_JPEG_QUALITY), 95]
@@ -384,6 +388,7 @@ class LiveWebScanner:
             "width": width,
             "height": height,
             "fps": fps,
+            "decode_fps": round(1.0 / self._decode_interval, 1) if self._decode_interval else 0.0,
             "cooldown_sec": self._current_config.cooldown_sec,
             "error": self._error,
             "total_scans": self._read_repo.count(),
@@ -613,6 +618,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         cooldown_sec=args.cooldown,
         data_dir=args.data_dir,
     )
+    # The decoder runs its own threads; OpenCV's default of one per CPU on top of them
+    # burns about a core on a 4-core laptop without raising the frame rate.
+    cv2.setNumThreads(2)
     app = create_app(cfg, auto_start_camera=True)
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0

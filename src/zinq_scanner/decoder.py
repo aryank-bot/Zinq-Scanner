@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+import math
+from concurrent.futures import Executor, ThreadPoolExecutor
+from dataclasses import replace
 from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple
 
 import cv2
@@ -32,6 +34,9 @@ Box = Tuple[int, int, int, int]  # x0, y0, x1, y1
 _ENERGY_SCALE = 4
 _MAX_CANDIDATES = 8
 _MAX_UPSCALED_SIDE = 1400
+_FULL_READ_MAX_SIDE = 1920
+_OVERVIEW_SIDE = 960
+_MIN_STRIPE_COHERENCE = 0.4
 
 
 class Decoder(Protocol):
@@ -40,62 +45,90 @@ class Decoder(Protocol):
     def decode(self, frame_bgr: np.ndarray) -> List[RawDetection]: ...
 
 
-def propose_code_regions(gray: np.ndarray, max_candidates: int = _MAX_CANDIDATES) -> List[Box]:
-    """Return padded boxes around dense high-contrast texture, most code-like first.
+def propose_code_regions(
+    gray: np.ndarray, pool: Executor, max_candidates: int = _MAX_CANDIDATES
+) -> Tuple[List[Box], List[Box]]:
+    """Return unpadded (stripe, texture) boxes, most code-like first in each list.
 
-    Gradients are taken at full resolution and only then averaged down. Shrinking the
+    Stripe boxes have gradients in mostly one direction, like a 1D barcode; this keeps a
+    barcode apart from the text around it. Texture boxes are dense in any direction,
+    which covers 2D codes and barcodes near 45 degrees.
+
+    Pixel differences are taken at full resolution and only then averaged down. Shrinking the
     image first would blur the 1-2 px modules of a distant code into flat grey.
     """
     h, w = gray.shape[:2]
     if h < 32 or w < 32:
-        return []
+        return [], []
 
-    gx = cv2.convertScaleAbs(cv2.Sobel(gray, cv2.CV_16S, 1, 0, ksize=3), alpha=0.25)
-    gy = cv2.convertScaleAbs(cv2.Sobel(gray, cv2.CV_16S, 0, 1, ksize=3), alpha=0.25)
-    small = (max(1, w // _ENERGY_SCALE), max(1, h // _ENERGY_SCALE))
-    energy = cv2.resize(cv2.max(gx, gy), small, interpolation=cv2.INTER_AREA)
-    energy = cv2.blur(energy, (5, 5))
+    # Exact multiples of the scale keep the area resize on its fast path.
+    small = ((w - 1) // _ENERGY_SCALE, (h - 1) // _ENERGY_SCALE)
+    rows, cols = small[1] * _ENERGY_SCALE, small[0] * _ENERGY_SCALE
 
+    def average_difference(shifts: Tuple[int, int, int, int]) -> np.ndarray:
+        ay, ax, by, bx = shifts
+        diff = cv2.absdiff(gray[ay : ay + rows, ax : ax + cols], gray[by : by + rows, bx : bx + cols])
+        return cv2.resize(diff, small, interpolation=cv2.INTER_AREA)
+
+    ex, ey, down, up = pool.map(average_difference, ((0, 1, 0, 0), (1, 0, 0, 0), (1, 1, 0, 0), (1, 0, 0, 1)))
+
+    def boxes(mask: np.ndarray, energy: np.ndarray, stripes: bool) -> List[Tuple[float, Box]]:
+        scale = _ENERGY_SCALE
+        scored: List[Tuple[float, Box]] = []
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for contour in contours:
+            x, y, bw, bh = cv2.boundingRect(contour)
+            if stripes:
+                if max(bw, bh) < 8 or min(bw, bh) < 3:
+                    continue
+                weight = math.sqrt(bw * bh)
+            else:
+                if bw < 5 or bh < 3 or bw > small[0] * 0.6 or bh > small[1] * 0.8:
+                    continue
+                weight = cv2.contourArea(contour) / float(bw * bh)
+                if weight < 0.3:
+                    continue
+            score = float(energy[y : y + bh, x : x + bw].mean()) * weight
+            scored.append((score, (x * scale, y * scale, (x + bw) * scale, (y + bh) * scale)))
+        return scored
+
+    def top(scored: List[Tuple[float, Box]]) -> List[Box]:
+        return [box for _, box in sorted(scored, key=lambda item: item[0], reverse=True)[:max_candidates]]
+
+    bx, by, bd, bu = (cv2.blur(e, (7, 7)) for e in (ex, ey, down, up))
+    stripe_boxes: List[Tuple[float, Box]] = []
+    for along, across, kernel in ((bx, by, (3, 7)), (by, bx, (7, 3)), (bd, bu, (5, 5)), (bu, bd, (5, 5))):
+        mask = (cv2.subtract(along, cv2.multiply(across, 1.5)) > 14).astype(np.uint8)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones(kernel, np.uint8))
+        stripe_boxes += boxes(mask, along, stripes=True)
+
+    energy = cv2.blur(cv2.max(ex, ey), (5, 5))
     mean, std = cv2.meanStdDev(energy)
-    threshold = max(10.0, float(mean[0][0]) + 1.5 * float(std[0][0]))
-    mask = (energy > threshold).astype(np.uint8)
+    mask = (energy > max(10.0, float(mean[0][0]) + 1.5 * float(std[0][0]))).astype(np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
-    sx, sy = w / small[0], h / small[1]
-    scored: List[Tuple[float, Box]] = []
-    for contour in contours:
-        x, y, bw, bh = cv2.boundingRect(contour)
-        if bw < 5 or bh < 3 or bw > small[0] * 0.6 or bh > small[1] * 0.8:
-            continue
-        fill = cv2.contourArea(contour) / float(bw * bh)
-        if fill < 0.3:
-            continue
-        score = float(energy[y : y + bh, x : x + bw].mean()) * fill
-        pad_x = int(bw * sx * 0.2) + 12
-        pad_y = int(bh * sy * 0.2) + 12
-        box = (
-            max(0, int(x * sx) - pad_x),
-            max(0, int(y * sy) - pad_y),
-            min(w, int((x + bw) * sx) + pad_x),
-            min(h, int((y + bh) * sy) + pad_y),
-        )
-        scored.append((score, box))
-    scored.sort(key=lambda item: item[0], reverse=True)
-    return [box for _, box in scored[:max_candidates]]
+    return top(stripe_boxes), top(boxes(mask, energy, stripes=False))
 
 
-def _enhance(gray: np.ndarray) -> np.ndarray:
-    """Local contrast stretch plus unsharp mask for soft, low-contrast crops."""
-    contrast = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(4, 4)).apply(gray)
-    return cv2.addWeighted(contrast, 2.0, cv2.GaussianBlur(contrast, (0, 0), 2.0), -1.0, 0)
+def _stripe_angle(crop: np.ndarray) -> Optional[float]:
+    """Return how many degrees the crop's bars are turned from vertical, or None if it has no clear bars."""
+    gx = cv2.Sobel(crop, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(crop, cv2.CV_32F, 0, 1, ksize=3)
+    xx, yy, xy = cv2.norm(gx, cv2.NORM_L2SQR), cv2.norm(gy, cv2.NORM_L2SQR), float(cv2.multiply(gx, gy).sum())
+    if math.hypot(xx - yy, 2 * xy) < _MIN_STRIPE_COHERENCE * (xx + yy) or xx + yy == 0:
+        return None
+    return math.degrees(0.5 * math.atan2(2 * xy, xx - yy))
+
+
+def _sharpen(gray: np.ndarray) -> np.ndarray:
+    return cv2.addWeighted(gray, 2.0, cv2.GaussianBlur(gray, (0, 0), 2.0), -1.0, 0)
 
 
 class ZxingDecoder:
     """CPU barcode and QR code decoder backed by zxing-cpp.
 
-    With `long_range`, frames where the direct pass finds nothing get a second look at
-    upscaled crops of code-like regions, then at the center of the frame.
+    With `long_range`, code-like regions are also cut out at full resolution, turned
+    upright, upscaled and read one by one. Large frames then get only a downscaled
+    whole-frame read, because reading all of a 4K frame takes several times longer.
     """
 
     def __init__(
@@ -148,44 +181,73 @@ class ZxingDecoder:
         else:
             gray = view
 
-        detections = self._read(gray, ox, oy)
-        if detections or self._pool is None:
-            return detections
+        if self._pool is None:
+            return self._read(gray, ox, oy)
 
-        detections = self._read_boxes(gray, propose_code_regions(gray), ox, oy)
-        if detections:
-            return detections
-
-        vh, vw = gray.shape[:2]
-        center = (vw * 3 // 8, vh * 3 // 8, vw * 5 // 8, vh * 5 // 8)
-        return self._read_boxes(gray, [center], ox, oy)
-
-    def _read_boxes(self, gray: np.ndarray, boxes: Sequence[Box], ox: int, oy: int) -> List[RawDetection]:
-        assert self._pool is not None
+        jobs = [self._pool.submit(self._read_overview, gray, ox, oy)]
+        stripes, textures = propose_code_regions(gray, self._pool)
+        jobs += [self._pool.submit(self._read_crop, gray, box, ox, oy, True) for box in stripes]
+        jobs += [self._pool.submit(self._read_crop, gray, box, ox, oy, False) for box in textures]
         found: Dict[Tuple[str, bytes], RawDetection] = {}
-        for detections in self._pool.map(lambda box: self._read_crop(gray, box, ox, oy), boxes):
-            for det in detections:
+        for job in jobs:
+            for det in job.result():
                 found.setdefault((det.symbology, det.payload_bytes), det)
         return list(found.values())
 
-    def _read_crop(self, gray: np.ndarray, box: Box, ox: int, oy: int) -> List[RawDetection]:
-        x0, y0, x1, y1 = box
-        crop = gray[y0:y1, x0:x1]
-        side = max(crop.shape[:2])
-        if side == 0:
-            return []
-        scale = min(3.0 if side <= 300 else 2.0, max(1.0, _MAX_UPSCALED_SIDE / side))
-        if scale > 1.0:
-            crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-        detections = self._read(crop, ox + x0, oy + y0, scale)
-        return detections or self._read(_enhance(crop), ox + x0, oy + y0, scale)
+    def _read_overview(self, gray: np.ndarray, ox: int, oy: int) -> List[RawDetection]:
+        side = max(gray.shape[:2])
+        if side <= _FULL_READ_MAX_SIDE:
+            return self._read(gray, ox, oy)
+        scale = _OVERVIEW_SIDE / side
+        return self._read(cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA), ox, oy, scale)
 
-    def _read(self, gray: np.ndarray, ox: int, oy: int, scale: float = 1.0) -> List[RawDetection]:
+    def _read_crop(self, gray: np.ndarray, box: Box, ox: int, oy: int, stripes: bool) -> List[RawDetection]:
+        x0, y0, x1, y1 = box
+        angle = _stripe_angle(gray[y0:y1, x0:x1])
+        if stripes and angle is None:
+            return []
+
+        w, h = (x1 - x0) * 1.3 + 32, (y1 - y0) * 1.3 + 32
+        side = max(w, h)
+        scale = min(3.0 if side <= 300 else 2.0, max(1.0, _MAX_UPSCALED_SIDE / side))
+        turn = cv2.getRotationMatrix2D(((x0 + x1) / 2, (y0 + y1) / 2), angle or 0.0, scale)
+        cos, sin = abs(turn[0, 0]), abs(turn[0, 1])  # both already include the scale
+        out_w, out_h = int(w * cos + h * sin), int(w * sin + h * cos)
+        turn[0, 2] += out_w / 2 - (x0 + x1) / 2
+        turn[1, 2] += out_h / 2 - (y0 + y1) / 2
+        crop = cv2.warpAffine(gray, turn, (out_w, out_h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+
+        # One attempt per crop: most crops hold no code, so retries mainly lower the frame
+        # rate, and the next frame is a better second chance than the same pixels again.
+        detections = self._read(
+            _sharpen(crop), try_rotate=self._try_rotate and not stripes, try_invert=False, try_downscale=False
+        )
+        back = cv2.invertAffineTransform(turn)
+        return [
+            replace(
+                det,
+                polygon=tuple(
+                    (int(back[0] @ (x, y, 1)) + ox, int(back[1] @ (x, y, 1)) + oy) for x, y in det.polygon
+                ),
+                rotation_deg=int(round(det.rotation_deg + (angle or 0.0))),
+            )
+            for det in detections
+        ]
+
+    def _read(
+        self,
+        gray: np.ndarray,
+        ox: int = 0,
+        oy: int = 0,
+        scale: float = 1.0,
+        **overrides: bool,
+    ) -> List[RawDetection]:
         kwargs: Dict[str, Any] = {
             "try_rotate": self._try_rotate,
             "try_downscale": self._try_downscale,
             "try_invert": self._try_invert,
             "try_denoise": self._try_denoise,
+            **overrides,
         }
         if self._formats is not None:
             kwargs["formats"] = self._formats

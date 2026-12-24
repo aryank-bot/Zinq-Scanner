@@ -109,3 +109,35 @@ def test_long_range_decodes_tiny_code_in_soft_noisy_4k_frame(
     for px, py in detections[0].polygon:
         assert x <= px <= x + code.shape[1]
         assert y <= py <= y + code.shape[0]
+
+
+@pytest.mark.parametrize("tilt", [0, 8, -20, 45, 90])
+def test_reads_both_barcodes_on_a_tilted_dark_box_left_of_center(tilt: int) -> None:
+    """White labels on a dark box held at arm's length: every code must read, not only the easiest."""
+    scene = np.full((2160, 3840), 110, dtype=np.uint8)
+    cv2.rectangle(scene, (1000, 500), (2000, 1500), 20, -1)
+    for i in range(6):
+        cv2.putText(scene, "Imported and marketed by", (1060, 720 + i * 45), cv2.FONT_HERSHEY_SIMPLEX, 1.1, 200, 2)
+    for payload, fmt, x, width, height in (
+        ("KROLPU260900942", zxingcpp.BarcodeFormat.Code128, 1040, 400, 60),
+        ("8904478901093", zxingcpp.BarcodeFormat.EAN13, 1600, 240, 110),
+    ):
+        img = np.array(zxingcpp.write_barcode_to_image(zxingcpp.create_barcode(payload, fmt), scale=8))
+        bars = cv2.resize(img[img.shape[0] // 2 :][:1], (width, height), interpolation=cv2.INTER_AREA)
+        cv2.rectangle(scene, (x - 30, 1250), (x + width + 30, 1290 + height + 40), 215, -1)
+        scene[1290 : 1290 + height, x : x + width] = (bars * 0.75 + 20).astype(np.uint8)
+    turn = cv2.getRotationMatrix2D((1500, 1000), tilt, 1.0)
+    scene = cv2.GaussianBlur(cv2.warpAffine(scene, turn, (3840, 2160), borderValue=110), (0, 0), 0.8)
+    noise = np.random.default_rng(3).normal(0, 3, scene.shape)
+    frame = cv2.cvtColor(np.clip(scene + noise, 0, 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+
+    decoder = ZxingDecoder()
+    try:
+        found = {d.payload: d for d in decoder.decode(frame)}
+    finally:
+        decoder.close()
+
+    assert set(found) == {"KROLPU260900942", "8904478901093"}
+    ex, ey = turn @ (1720, 1345, 1)
+    cx, cy = np.mean(found["8904478901093"].polygon, axis=0)
+    assert abs(cx - ex) < 40 and abs(cy - ey) < 60

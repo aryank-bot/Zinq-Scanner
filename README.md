@@ -81,7 +81,7 @@ python app.py --device 0
 
 Open http://127.0.0.1:8000. The web app captures at 3840x2160 @ 30 fps and falls back to 1920x1080, then 1280x720, if the camera has no 4K mode. CSI cameras default to 1920x1080. Change this with `--width`, `--height` and `--fps`. The desktop CLI (`run_scanner.py run`) still defaults to 1280x720.
 
-The preview is scaled to 1080p, but decoding uses the full-resolution frame. When a direct read finds nothing, the decoder retries on upscaled, contrast-enhanced crops of code-like regions. Set `ScannerConfig(long_range=False)` to turn this off and save CPU.
+The preview is scaled to 1080p, but codes are read from the full-resolution frame. The decoder finds code-like regions anywhere in the frame, cuts them out, turns tilted barcodes upright, upscales them and reads each one, so several codes can be read at once. `/api/status` reports the current speed as `decode_fps`. Set `ScannerConfig(long_range=False)` to read only the whole frame instead; at 4K that is slower and misses more small codes.
 
 The **1x / 2x / 3x** buttons (or `POST /api/zoom` with `{"zoom": 2}`) are digital zoom: they limit the preview and decoding to the center of the frame. They add no optical detail.
 

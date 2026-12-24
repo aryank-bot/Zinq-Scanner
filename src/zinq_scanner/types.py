@@ -38,7 +38,7 @@ class ScannerConfig:
     long_range: bool = True
     confirm_frames_1d: int = 2
     confirm_frames_2d: int = 1
-    confirm_window_sec: float = 1.5  # must span two full 4K decodes
+    confirm_window_sec: float = 2.0  # must span two decodes, even on a slow machine
     cooldown_sec: float = 4.0
     require_absence_sec: float = 0.0
     banner_duration_sec: float = 2.5

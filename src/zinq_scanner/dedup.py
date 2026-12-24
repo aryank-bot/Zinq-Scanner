@@ -14,7 +14,7 @@ class ScanGate:
         self,
         confirm_frames_1d: int = 2,
         confirm_frames_2d: int = 1,
-        confirm_window_sec: float = 0.6,
+        confirm_window_sec: float = 2.0,
         cooldown_sec: float = 4.0,
         require_absence_sec: float = 0.0,
     ) -> None:
