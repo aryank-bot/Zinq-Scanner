@@ -16,8 +16,8 @@ dependencies = [
 [project.optional-dependencies]
 laptop = ["opencv-python>=4.8.0"]
 headless = ["opencv-python-headless>=4.8.0"]
-web = ["fastapi>=0.115.0", "uvicorn>=0.30.0"]
-dev = ["pytest>=8.0.0", "opencv-python-headless>=4.8.0", "fastapi>=0.115.0", "uvicorn>=0.30.0"]
+web = ["fastapi>=0.115.0", "uvicorn>=0.30.0", "cv2-enumerate-cameras>=1.4.0"]
+dev = ["pytest>=8.0.0", "opencv-python-headless>=4.8.0", "fastapi>=0.115.0", "uvicorn>=0.30.0", "cv2-enumerate-cameras>=1.4.0"]
 
 [project.scripts]
 zinq-scanner = "zinq_scanner.cli:main"

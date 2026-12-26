@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
+import cv2_enumerate_cameras
 import numpy as np
+import pytest
 import zxingcpp
 
 from zinq_scanner import BarcodeScanner, ScannerConfig
@@ -63,6 +66,7 @@ def test_create_app_registers_routes(tmp_path: Path) -> None:
     assert "/api/scans/{scan_uuid}/full" in paths
     assert "/api/status" in paths
     assert "/api/camera" in paths
+    assert "/api/cameras" in paths
     assert "/api/focus" in paths
     assert "/api/zoom" in paths
     assert (cfg.camera.width, cfg.camera.height, cfg.camera.fps) == (3840, 2160, 30)
@@ -90,3 +94,39 @@ def test_zoomed_scan_keeps_full_frame_coordinates_and_preview_matches(tmp_path: 
         assert min(x for x, _ in moved[0].polygon) == min(xs) // 2
     finally:
         scanner.close()
+
+
+def _connect_cameras(monkeypatch: pytest.MonkeyPatch, *cameras: tuple[int, str, str]) -> None:
+    found = [SimpleNamespace(index=i, name=name, path=path) for i, name, path in cameras]
+    monkeypatch.setattr(cv2_enumerate_cameras, "enumerate_cameras", lambda _backend: found)
+
+
+def test_cameras_are_listed_by_name_and_twins_numbered_by_usb_port(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _connect_cameras(monkeypatch, (0, "Owl", "usb-b"), (1, "Webcam", "usb-c"), (2, "Owl", "usb-a"))
+    manager = LiveWebScanner(ScannerConfig(data_dir=tmp_path), auto_start_camera=False)
+    try:
+        assert manager.list_cameras() == [
+            {"device": 0, "name": "Owl (2)"},
+            {"device": 1, "name": "Webcam"},
+            {"device": 2, "name": "Owl (1)"},
+        ]
+    finally:
+        manager.stop()
+
+
+@pytest.mark.parametrize("connected, opened", [([4], 4), ([0, 4], 2)])
+def test_only_connected_camera_is_used_automatically(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, connected: list[int], opened: int
+) -> None:
+    def refuse(_self: BarcodeScanner) -> None:
+        raise RuntimeError("no hardware in tests")
+
+    _connect_cameras(monkeypatch, *((i, f"Cam {i}", f"usb-{i}") for i in connected))
+    monkeypatch.setattr(BarcodeScanner, "start", refuse)
+    manager = LiveWebScanner(ScannerConfig(data_dir=tmp_path), auto_start_camera=False)
+    try:
+        assert manager.switch_camera(2)["device"] == opened
+    finally:
+        manager.stop()

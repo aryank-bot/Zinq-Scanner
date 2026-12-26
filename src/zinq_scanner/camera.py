@@ -3,7 +3,8 @@ from __future__ import annotations
 import sys
 import threading
 import time
-from typing import Any, Dict, Optional, Tuple
+from collections import Counter
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -29,6 +30,25 @@ def build_csi_pipeline(cfg: CameraConfig) -> str:
 
 def _normalize_device(device: int | str) -> int | str:
     return int(device) if isinstance(device, int) or str(device).isdigit() else str(device)
+
+
+def list_usb_cameras() -> List[Dict[str, Any]]:
+    """Return the connected cameras as {"device": index, "name": label}, in index order.
+
+    Cameras of the same model get a number that follows their USB port, not their index.
+    """
+    from cv2_enumerate_cameras import enumerate_cameras
+
+    # Must be the API that _open_usb_capture uses, because each one has its own index order.
+    backend = {"win32": cv2.CAP_MSMF, "darwin": cv2.CAP_AVFOUNDATION}.get(sys.platform, cv2.CAP_V4L2)
+    found = list(enumerate_cameras(backend))
+    totals = Counter(cam.name for cam in found)
+    seen: Counter[str] = Counter()
+    labels = {}
+    for cam in sorted(found, key=lambda c: str(c.path)):
+        seen[cam.name] += 1
+        labels[cam.index] = f"{cam.name} ({seen[cam.name]})" if totals[cam.name] > 1 else cam.name
+    return [{"device": index, "name": labels[index]} for index in sorted(labels)]
 
 
 def _apply_windows_dshow_focus(

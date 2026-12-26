@@ -79,7 +79,9 @@ If you installed the package with `pip install -e . --no-deps`, you can replace 
 python app.py --device 0
 ```
 
-Open http://127.0.0.1:8000. The web app captures at 3840x2160 @ 30 fps and falls back to 1920x1080, then 1280x720, if the camera has no 4K mode. CSI cameras default to 1920x1080. Change this with `--width`, `--height` and `--fps`. The desktop CLI (`run_scanner.py run`) still defaults to 1280x720.
+Open http://127.0.0.1:8000. The camera menu lists the connected USB cameras by name; two of the same model are numbered by USB port. If only one is connected, it is used whatever `--device` says.
+
+The web app captures at 3840x2160 @ 30 fps and falls back to 1920x1080, then 1280x720, if the camera has no 4K mode. CSI cameras default to 1920x1080. Change this with `--width`, `--height` and `--fps`. The desktop CLI (`run_scanner.py run`) still defaults to 1280x720.
 
 The preview is scaled to 1080p, but codes are read from the full-resolution frame. The decoder finds code-like regions anywhere in the frame, cuts them out, turns tilted barcodes upright, upscales them and reads each one, so several codes can be read at once. `/api/status` reports the current speed as `decode_fps`. Set `ScannerConfig(long_range=False)` to read only the whole frame instead; at 4K that is slower and misses more small codes.
 

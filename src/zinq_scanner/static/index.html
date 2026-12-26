@@ -701,12 +701,7 @@
           <button class="af-btn" type="button" data-zoom="2" aria-pressed="false">2x</button>
           <button class="af-btn" type="button" data-zoom="3" aria-pressed="false">3x</button>
         </div>
-        <select id="camera-select" class="camera-select" aria-label="Camera index">
-          <option value="0">Camera 0 (Default)</option>
-          <option value="1">Camera 1</option>
-          <option value="2">Camera 2</option>
-          <option value="3">Camera 3</option>
-        </select>
+        <select id="camera-select" class="camera-select" aria-label="Camera"></select>
         <button id="retry-btn" class="btn" type="button">Reconnect</button>
       </div>
     </header>
@@ -787,6 +782,8 @@
     const modalClose = document.getElementById("modal-close");
 
     let currentQuery = "";
+    let currentDevice = "";
+    let cameraListKey = null;
     let toastTimer = null;
     let searchTimer = null;
     let focusTimer = null;
@@ -818,10 +815,8 @@
         statusText.textContent = "CAMERA OFF";
       }
       if (st.device !== undefined && st.device !== null) {
-        const val = String(st.device);
-        if ([...cameraSelect.options].some((o) => o.value === val)) {
-          cameraSelect.value = val;
-        }
+        currentDevice = String(st.device);
+        loadCameras();
       }
       if (st.error) {
         cameraInfo.innerHTML = `Camera ${st.device}: <strong style="color:#fca5a5">${escapeHtml(st.error)}</strong>`;
@@ -1014,6 +1009,21 @@
       renderScanList(data.scans);
     }
 
+    async function loadCameras() {
+      const res = await fetch("/api/cameras").catch(() => null);
+      if (!res || !res.ok) return;
+      const { cameras } = await res.json();
+      const key = JSON.stringify([cameras, currentDevice]);
+      if (key === cameraListKey) return;
+      cameraListKey = key;
+      const options = cameras.map((c) => new Option(c.name, String(c.device)));
+      if (currentDevice && !options.some((o) => o.value === currentDevice)) {
+        options.push(new Option(`Camera ${currentDevice}${cameras.length ? " (not connected)" : ""}`, currentDevice));
+      }
+      cameraSelect.replaceChildren(...options);
+      cameraSelect.value = currentDevice;
+    }
+
     async function switchCamera(deviceVal) {
       retryBtn.disabled = true;
       cameraSelect.disabled = true;
@@ -1140,6 +1150,7 @@
       } catch {}
       await fetchScans("");
       connectSSE();
+      setInterval(loadCameras, 5000);
     })();
   </script>
 </body>

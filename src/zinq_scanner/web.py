@@ -16,7 +16,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 
-from .camera import FOCUS_MAX
+from .camera import FOCUS_MAX, list_usb_cameras
 from .overlay import format_scan_banner
 from .scanner import BarcodeScanner, center_crop_box
 from .storage import ScanRepository
@@ -173,9 +173,16 @@ class LiveWebScanner:
             self._scanner = None
         self._running = False
 
+    def list_cameras(self) -> List[Dict[str, Any]]:
+        return list_usb_cameras() if self._base_config.camera.kind == "usb" else []
+
     def switch_camera(self, device: int | str) -> Dict[str, Any]:
         with self._lock:
             self._stop_active_locked()
+
+            cameras = self.list_cameras()
+            if len(cameras) == 1 and isinstance(device, int):
+                device = cameras[0]["device"]
 
             cam_cfg = replace(self._base_config.camera, device=device)
             new_cfg = replace(
@@ -559,6 +566,10 @@ def create_app(
     @app.get("/api/status")
     async def get_status() -> Dict[str, Any]:
         return manager.get_status()
+
+    @app.get("/api/cameras")
+    async def get_cameras() -> Dict[str, Any]:
+        return {"cameras": await asyncio.to_thread(manager.list_cameras)}
 
     @app.post("/api/camera")
     async def switch_camera(req: CameraSwitchRequest) -> Dict[str, Any]:
