@@ -254,29 +254,6 @@
       user-select: none;
     }
 
-    .layout-bar {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-      align-items: center;
-      flex-shrink: 0;
-    }
-
-    .layout-bar[hidden] {
-      display: none;
-    }
-
-    .layout-bar .step {
-      min-width: 34px;
-      padding: 6px 10px;
-      font-size: 13px;
-    }
-
-    .layout-note {
-      font-size: 12px;
-      color: #fca5a5;
-    }
-
     .scan-toast {
       position: absolute;
       bottom: 18px;
@@ -740,30 +717,6 @@
           <img id="video-stream" src="/video_feed" alt="Live camera feed" />
           <div id="scan-toast" class="scan-toast" role="status" aria-live="polite"></div>
         </div>
-        <div id="layout-bar" class="layout-bar" hidden>
-          <div class="focus-controls" role="group" aria-label="Left camera height">
-            <span>Left height</span>
-            <button class="af-btn step" type="button" data-key="left_height" data-step="0.5" aria-label="Move left camera up">&#9650;</button>
-            <button class="af-btn step" type="button" data-key="left_height" data-step="-0.5" aria-label="Move left camera down">&#9660;</button>
-            <span class="focus-val" data-value="left_height">0</span>
-          </div>
-          <div class="focus-controls" role="group" aria-label="Right camera height">
-            <span>Right height</span>
-            <button class="af-btn step" type="button" data-key="right_height" data-step="0.5" aria-label="Move right camera up">&#9650;</button>
-            <button class="af-btn step" type="button" data-key="right_height" data-step="-0.5" aria-label="Move right camera down">&#9660;</button>
-            <span class="focus-val" data-value="right_height">0</span>
-          </div>
-          <div class="focus-controls" role="group" aria-label="Overlap" title="How much of the picture both cameras share">
-            <span>Overlap</span>
-            <button class="af-btn step" type="button" data-key="overlap" data-step="-0.5" aria-label="Less overlap">&minus;</button>
-            <button class="af-btn step" type="button" data-key="overlap" data-step="0.5" aria-label="More overlap">+</button>
-            <span class="focus-val" data-value="overlap">0</span>
-          </div>
-          <button id="layout-auto" class="btn" type="button">Auto-align</button>
-          <button id="layout-swap" class="btn" type="button">Swap sides</button>
-          <button id="layout-reset" class="btn" type="button">Reset</button>
-          <span id="layout-note" class="layout-note" role="status"></span>
-        </div>
         <div class="camera-meta">
           <span id="camera-info">Camera: <strong>loading...</strong></span>
           <span>SQLite WAL + FTS5 &middot; <strong>data/scans.db</strong></span>
@@ -833,13 +786,6 @@
     const modalImg = document.getElementById("modal-img");
     const modalClose = document.getElementById("modal-close");
 
-    const layoutBar = document.getElementById("layout-bar");
-    const layoutNote = document.getElementById("layout-note");
-    const LAYOUT_LIMITS = { left_height: [-40, 40], right_height: [-40, 40], overlap: [0, 80] };
-
-    let layout = null;
-    let layoutDirty = {};
-    let layoutSending = false;
     let currentQuery = "";
     let toastTimer = null;
     let searchTimer = null;
@@ -871,14 +817,6 @@
         statusPill.className = "status-pill error";
         statusText.textContent = "CAMERA OFF";
       }
-      if (st.pair && ![...cameraSelect.options].some((o) => o.value === st.pair)) {
-        cameraSelect.prepend(new Option("Both cameras (joined)", st.pair));
-      }
-      layoutBar.hidden = !st.layout;
-      if (st.layout) {
-        layout = { ...st.layout, ...layoutDirty };
-        showLayout();
-      }
       if (st.device !== undefined && st.device !== null) {
         const val = String(st.device);
         if ([...cameraSelect.options].some((o) => o.value === val)) {
@@ -904,80 +842,6 @@
         }
       }
     }
-
-    function showLayout() {
-      for (const el of layoutBar.querySelectorAll("[data-value]")) {
-        el.textContent = layout[el.dataset.value].toFixed(1);
-      }
-    }
-
-    async function postLayout(path, body) {
-      const res = await fetch(path, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body || {}),
-      });
-      const data = await res.json();
-      layoutNote.textContent = res.ok ? "" : String(data.detail || "Could not change the layout.");
-      if (res.ok) updateStatus(data);
-    }
-
-    // One request at a time: steps made while one is in flight are sent together afterwards.
-    async function flushLayout() {
-      if (layoutSending) return;
-      layoutSending = true;
-      try {
-        while (Object.keys(layoutDirty).length) {
-          const body = layoutDirty;
-          layoutDirty = {};
-          await postLayout("/api/layout", body);
-        }
-      } finally {
-        layoutSending = false;
-      }
-    }
-
-    function stepLayout(key, step) {
-      if (!layout) return;
-      const [low, high] = LAYOUT_LIMITS[key];
-      layout[key] = Math.max(low, Math.min(high, layout[key] + step));
-      layoutDirty[key] = layout[key];
-      showLayout();
-      flushLayout();
-    }
-
-    for (const btn of layoutBar.querySelectorAll("[data-step]")) {
-      const step = () => stepLayout(btn.dataset.key, Number(btn.dataset.step));
-      let timer = null;
-      const release = () => clearTimeout(timer);
-      const repeat = () => {
-        step();
-        timer = setTimeout(repeat, 80);
-      };
-      btn.addEventListener("pointerdown", (e) => {
-        if (e.button !== 0) return;
-        step();
-        timer = setTimeout(repeat, 400);
-      });
-      for (const type of ["pointerup", "pointerleave", "pointercancel"]) btn.addEventListener(type, release);
-      // Keyboard activation sends a click with no pointer press before it.
-      btn.addEventListener("click", (e) => {
-        if (e.detail === 0) step();
-      });
-    }
-
-    document.getElementById("layout-auto").addEventListener("click", async (e) => {
-      e.target.disabled = true;
-      try {
-        await postLayout("/api/layout/auto");
-      } finally {
-        e.target.disabled = false;
-      }
-    });
-    document.getElementById("layout-swap").addEventListener("click", () => {
-      if (layout) postLayout("/api/layout", { swapped: !layout.swapped });
-    });
-    document.getElementById("layout-reset").addEventListener("click", () => postLayout("/api/layout/reset"));
 
     function updateFocusUI(f) {
       focusState = { ...focusState, ...f };

@@ -140,7 +140,6 @@ class ZxingDecoder:
         try_invert: bool = True,
         try_denoise: bool = False,
         long_range: bool = True,
-        workers: int = 4,
     ) -> None:
         self._formats = (
             zxingcpp.barcode_formats_from_str(",".join(formats)) if formats else None
@@ -152,7 +151,7 @@ class ZxingDecoder:
         self._try_denoise = try_denoise
         self._long_range = long_range
         self._pool = (
-            ThreadPoolExecutor(max_workers=workers, thread_name_prefix="zinq-decode") if long_range else None
+            ThreadPoolExecutor(max_workers=4, thread_name_prefix="zinq-decode") if long_range else None
         )
 
     def close(self) -> None:
